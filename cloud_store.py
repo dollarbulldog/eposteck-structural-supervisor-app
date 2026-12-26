@@ -1,0 +1,95 @@
+"""Private S3-compatible project storage (Cloudflare R2)."""
+import hashlib, json, re, uuid
+from datetime import datetime, timezone
+from copy import deepcopy
+from engine import manifest, fingerprint, validate_rules
+
+RULE_VERSION="1.0"
+MAX_DOC_BYTES=200*1024*1024
+def owner_prefix(email):
+    return "structural-check/v1/users/"+hashlib.sha256(email.strip().lower().encode()).hexdigest()+"/"
+def checked_id(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9a-f]{32}",value): raise ValueError("Invalid project ID")
+    return value
+class CloudStore:
+    def __init__(self, config, email, client=None):
+        self.owner=email.strip().lower()
+        self.prefix=owner_prefix(self.owner)
+        self.bucket=str(config["bucket"])
+        if client is not None:
+            self.client=client
+            return
+        from botocore.config import Config
+        import boto3
+        self.client=boto3.client("s3",endpoint_url=str(config["endpoint_url"]),aws_access_key_id=str(config["access_key_id"]),aws_secret_access_key=str(config["secret_access_key"]),region_name="auto",config=Config(signature_version="s3v4",retries={"max_attempts":3},connect_timeout=10,read_timeout=120))
+    def _base(self, pid): return self.prefix+checked_id(pid)+"/"
+    def _get(self,key,limit):
+        obj=self.client.get_object(Bucket=self.bucket,Key=key)
+        if int(obj.get("ContentLength",0))>limit: raise ValueError("Stored object exceeds limit")
+        body=obj["Body"]
+        try: data=body.read(limit+1)
+        finally: body.close()
+        if len(data)>limit: raise ValueError("Stored object exceeds limit")
+        return data
+    def _put(self,key,data,content_type,**kwargs):
+        return self.client.put_object(Bucket=self.bucket,Key=key,Body=data,ContentType=content_type,**kwargs)
+    def _read_record(self,pid):
+        obj=json.loads(self._get(self._base(pid)+"review.json",64*1024*1024))
+        if obj.get("owner")!=self.owner or obj.get("cloud_id")!=pid or obj.get("version")!=RULE_VERSION:
+            raise ValueError("Invalid project or owner")
+        return obj
+    def get_rules(self):
+        return validate_rules(json.loads(self._get("system/rules.json",2*1024*1024)))
+    def install_rules(self,raw):
+        validate_rules(raw)
+        self._put("system/rules.json",json.dumps(raw,ensure_ascii=False).encode(),"application/json",IfNoneMatch="*")
+    def list(self):
+        items=[]
+        p=self.client.get_paginator("list_objects_v2")
+        for page in p.paginate(Bucket=self.bucket,Prefix=self.prefix,Delimiter="/"):
+            for folder in page.get("CommonPrefixes",[]):
+                pid=folder["Prefix"].removeprefix(self.prefix).strip("/")
+                # Failed or staged uploads lack a valid manifest; hide them.
+                try:
+                    data=self._read_record(pid)
+                    items.append({"id":pid,"project":data.get("project") or "(Untitled)","updated":data.get("cloud_updated_at",""),"pages":sum(d["pages"] for d in data["manifest"]),"scanned":len(data["scans"])})
+                except self.client.exceptions.NoSuchKey: continue
+        return sorted(items,key=lambda x:x["updated"],reverse=True)
+    def create(self,state,files):
+        if state.get("owner")!=self.owner or manifest(files)!=state.get("manifest"): raise ValueError("Document mismatch")
+        pid=uuid.uuid4().hex
+        if any(len(b)>MAX_DOC_BYTES for _,_,b in files): raise ValueError("PDF exceeds maximum")
+        for d,(_,_,b) in zip(state["manifest"],files):
+            self._put(self._base(pid)+d["id"]+".pdf",b,"application/pdf")
+        result=deepcopy(state);result["cloud_id"]=pid
+        return self.save(result)
+    def save(self,state):
+        pid=checked_id(state.get("cloud_id"))
+        if state.get("owner")!=self.owner: raise ValueError("Owner mismatch")
+        result=deepcopy(state);result["cloud_updated_at"]=datetime.now(timezone.utc).isoformat()
+        # Optimistic concurrency: never silently overwrite another browser's changes.
+        key=self._base(pid)+"review.json"
+        rev=result.pop("cloud_etag",None)
+        # Cloudflare R2 supports conditional writes using If-Match/If-None-Match.
+        kwargs={"IfMatch":rev} if rev else {"IfNoneMatch":"*"}
+        response=self._put(key,json.dumps(result,ensure_ascii=False).encode(),"application/json",**kwargs)
+        result["cloud_etag"]=response["ETag"]
+        return result
+    def open(self,pid):
+        key=self._base(pid)+"review.json"
+        obj=self.client.get_object(Bucket=self.bucket,Key=key)
+        body=obj["Body"]
+        try: raw=body.read(64*1024*1024+1)
+        finally: body.close()
+        if len(raw)>64*1024*1024: raise ValueError("Stored review exceeds limit")
+        state=json.loads(raw)
+        if state.get("owner")!=self.owner or state.get("cloud_id")!=pid or state.get("version")!=RULE_VERSION: raise ValueError("Invalid project owner")
+        files=[]
+        for d in state["manifest"]:
+            if not re.fullmatch(r"D[0-9]{2,}",d["id"]):raise ValueError("Invalid document")
+            b=self._get(self._base(pid)+d["id"]+".pdf",MAX_DOC_BYTES)
+            if fingerprint(b)!=d["sha256"]:raise ValueError("Stored PDF hash mismatch")
+            files.append((d["name"],d["type"],b))
+        if manifest(files)!=state["manifest"]:raise ValueError("Project manifest mismatch")
+        state["cloud_etag"]=obj["ETag"]
+        return state,files
