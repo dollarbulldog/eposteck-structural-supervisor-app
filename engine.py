@@ -31,9 +31,29 @@ Flag ambiguity in rule definitions for engineer review. Use only stated dimensio
 When architectural drawings do not exist, don't infer a cross-discipline clash or pass. Compare identifiable matching levels/grids and cite both sources for actual coordination findings.
 Prioritize material safety concerns without exaggerating. Describe exact evidence and what human must verify. Output valid JSON only."""
 def fingerprint(data): return hashlib.sha256(data).hexdigest()
+def is_ifc(doc):
+    return doc.get("format")=="ifc" or str(doc.get("name","")).lower().endswith(".ifc")
 def manifest(files):
-    return [{"id":f"D{i+1:02}", "name":n, "type":kind, "sha256":fingerprint(b), "pages":count_pages(b)}
-            for i,(n,kind,b) in enumerate(files)]
+    result=[]
+    for i,(n,kind,b) in enumerate(files):
+        d={"id":f"D{i+1:02}","name":n,"type":kind,"sha256":fingerprint(b)}
+        if n.lower().endswith(".ifc"):
+            if not b.lstrip(b"\xef\xbb\xbf \r\n\t").startswith(b"ISO-10303-21;"):raise ValueError("Invalid IFC STEP file")
+            d.update(format="ifc",pages=1)
+        else:d["pages"]=count_pages(b)
+        result.append(d)
+    return result
+def extract_ifc(doc,data,language):
+    from ifc_check import inspect_ifc
+    result=inspect_ifc(data)
+    rows=result["columns"]
+    summary=f"IFC {result['schema']}: {len(rows)} IfcColumn entities. Candidate geometric clear heights: {sum(r['clear_height_m'] is not None for r in rows)}. Screening L/(0.3b), b=min(B,D); review band 32–34. Body-only ratios are provisional. No inferred lateral restraint."
+    if language=="Thai":
+        summary=f"IFC {result['schema']}: พบเสา {len(rows)} ต้น ประเมินความสูงช่วงโล่งจากเรขาคณิตได้ {sum(r['clear_height_m'] is not None for r in rows)} ต้น ตรวจเบื้องต้น L/(0.3b), b=min(B,D) ช่วงทบทวน 32–34; ความสูงตัวเสาไม่ใช่หลักฐานการยึดรั้ง"
+    return {"page_id":f'{doc["id"]}:P1',"document_type":"Structural","scan":{"sheet":"IFC","title":doc["name"],"summary":summary,"unreadable":result["warnings"],"ifc_columns":rows,"ifc_schema":result["schema"]}}
+def ifc_rows(state):
+    return [{"Document":s["page_id"],**r, "Engineer decision":state.get("ifc_answers",{}).get(s["page_id"]+"|"+r["guid"],{}).get("decision","pending"),"Engineer note":state.get("ifc_answers",{}).get(s["page_id"]+"|"+r["guid"],{}).get("note","")} for s in state["scans"] for r in s.get("scan",{}).get("ifc_columns",[])]
+
 def count_pages(data):
     with fitz.open(stream=data,filetype="pdf") as d:
         if d.needs_pass: raise ValueError("Password-protected PDF")
@@ -80,11 +100,14 @@ def column_screen(raw):
         h,b,d=vals
         # Ratios apply as internal company screening; not a code check.
         ratio=h/min(b,d)
-        lim=None
-        out.append({"member":row["member"],"location":row["location"],"dimension_evidence":row["dimension_evidence"],"clear_height_m":h,"B_m":b,"D_m":d,"h_over_min_dimension":round(ratio,3),"company_screen_limit":lim,"flag":False,"note":"Preliminary geometry ratio only; apply private company rules during synthesis and confirm extracted dimensions, unbraced length and second-order effects. Not kL/r."})
+        from ifc_check import screening
+        slender,band=screening(h,min(b,d))
+        lim=34
+        out.append({"member":row["member"],"location":row["location"],"dimension_evidence":row["dimension_evidence"],"clear_height_m":h,"B_m":b,"D_m":d,"h_over_min_dimension":round(ratio,3),"company_screen_limit":lim,"L_over_0_3b":slender,"screen":band,"flag":band=="above_range","note":"Preliminary geometry ratio only; apply private company rules during synthesis and confirm extracted dimensions, unbraced length and second-order effects. Approximate L/r screening, not effective kL/r."})
     return out
 
 def extract_page(client,model,doc,page,data,language,detail):
+    if is_ifc(doc):return extract_ifc(doc,data,language)
     pid=f'{doc["id"]}:P{page+1}'
     text,imgs=page_images(data,page,detail)
     prompt=f"""Inspect {pid}, document type {doc['type']}. Language {language}. Text layer (may be incomplete): {text}
@@ -121,7 +144,7 @@ def review_category(client,model,category,scans,docs,lang):
     prompt=f"""Review category {category}. Respond in {lang}. Rules: {json.dumps(rules,ensure_ascii=False)}
 Document register: {json.dumps(docs,ensure_ascii=False)}
 Extracted observations from pages (not original drawings; don't pretend independently verified): {json.dumps(scans,ensure_ascii=False)}
-For EVERY rule ID return one finding. Consolidate overlaps by noting shared evidence, not hiding a rule. status supported only if explicit observation supports this rule; concern only if evidence of potential issue; needs_confirmation for missing, partial, unreadable or analysis-only evidence; not_applicable only if explicit evidence establishes it. Severity critical/major/minor/info (potential risk, not proven failure). Evidence must cite page_id and location and literal observed content (quote). For structural/architectural comparison require both original document types and matching levels/grid. Include a clear engineer question even for concern. Do not invent clauses. Output JSON object {{ "findings":[{{"rule_id":"R001","status":"needs_confirmation","severity":"info","evidence":[{{"page_id":"D01:P1","location":"...","quote":"..."}}],"observation":"...","question":"..."}}] }}."""
+IFC evidence: geometric clear heights are only candidate support-to-support gaps; body-only height is provisional. Use the numerical L/(0.3b) estimate with b=min(B,D), <=32 lower screening band, 32–34 review band, >34 priority review; no assumed effective length factor or verified lateral restraint. Cite IFC document and column GUID. Do not classify actual design compliance from this screen. For EVERY rule ID return one finding. Consolidate overlaps by noting shared evidence, not hiding a rule. status supported only if explicit observation supports this rule; concern only if evidence of potential issue; needs_confirmation for missing, partial, unreadable or analysis-only evidence; not_applicable only if explicit evidence establishes it. Severity critical/major/minor/info (potential risk, not proven failure). Evidence must cite page_id and location and literal observed content (quote). For structural/architectural comparison require both original document types and matching levels/grid. Include a clear engineer question even for concern. Do not invent clauses. Output JSON object {{ "findings":[{{"rule_id":"R001","status":"needs_confirmation","severity":"info","evidence":[{{"page_id":"D01:P1","location":"...","quote":"..."}}],"observation":"...","question":"..."}}] }}."""
     raw=ask(client,model,prompt,max_tokens=22000)
     return validate_findings(rules,raw.get("findings",[]),pages,architecture,lang)
 def report_rows(state):

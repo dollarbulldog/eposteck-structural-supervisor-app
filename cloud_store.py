@@ -2,7 +2,7 @@
 import hashlib, json, re, uuid
 from datetime import datetime, timezone
 from copy import deepcopy
-from engine import manifest, fingerprint, validate_rules
+from engine import manifest, fingerprint, validate_rules, is_ifc
 
 RULE_VERSION="1.0"
 MAX_DOC_BYTES=200*1024*1024
@@ -58,9 +58,9 @@ class CloudStore:
     def create(self,state,files):
         if state.get("owner")!=self.owner or manifest(files)!=state.get("manifest"): raise ValueError("Document mismatch")
         pid=uuid.uuid4().hex
-        if any(len(b)>MAX_DOC_BYTES for _,_,b in files): raise ValueError("PDF exceeds maximum")
+        if any(len(b)>MAX_DOC_BYTES for _,_,b in files): raise ValueError("File exceeds maximum")
         for d,(_,_,b) in zip(state["manifest"],files):
-            self._put(self._base(pid)+d["id"]+".pdf",b,"application/pdf")
+            self._put(self._base(pid)+d["id"]+(".ifc" if is_ifc(d) else ".pdf"),b,"application/octet-stream" if is_ifc(d) else "application/pdf")
         result=deepcopy(state);result["cloud_id"]=pid
         return self.save(result)
     def save(self,state):
@@ -87,8 +87,8 @@ class CloudStore:
         files=[]
         for d in state["manifest"]:
             if not re.fullmatch(r"D[0-9]{2,}",d["id"]):raise ValueError("Invalid document")
-            b=self._get(self._base(pid)+d["id"]+".pdf",MAX_DOC_BYTES)
-            if fingerprint(b)!=d["sha256"]:raise ValueError("Stored PDF hash mismatch")
+            b=self._get(self._base(pid)+d["id"]+(".ifc" if is_ifc(d) else ".pdf"),MAX_DOC_BYTES)
+            if fingerprint(b)!=d["sha256"]:raise ValueError("Stored document hash mismatch")
             files.append((d["name"],d["type"],b))
         if manifest(files)!=state["manifest"]:raise ValueError("Project manifest mismatch")
         state["cloud_etag"]=obj["ETag"]

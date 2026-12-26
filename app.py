@@ -38,9 +38,10 @@ model=secret("OPENAI_MODEL","gpt-6.2-sol")
 st.sidebar.caption(f"Model: {model}")
 st.info(t("AI-assisted QA only. Findings require an engineer's verification; this is not design approval.","ระบบช่วยตรวจแบบด้วย AI เท่านั้น วิศวกรต้องตรวจสอบผล ไม่ใช่การอนุมัติแบบ"))
 def init():
-    return {"version":"1.0","project":"","manifest":[],"scans":[],"errors":{},"category_errors":{},"findings":[],"reviewed_categories":[],"answers":{},"language":lang,"owner":email}
+    return {"version":"1.0","project":"","manifest":[],"scans":[],"errors":{},"category_errors":{},"findings":[],"reviewed_categories":[],"answers":{},"ifc_answers":{},"language":lang,"owner":email}
 if "review" not in st.session_state: st.session_state.review=init()
 state=st.session_state.review
+state.setdefault("ifc_answers",{})
 if state["owner"]!=email:
     st.session_state.clear();st.rerun()
 cloud=None
@@ -101,16 +102,19 @@ with tabs[0]:
     if state["project"]!=project:
         state["project"]=project
         persist()
-    for kind,le,lt in [("Structural","Structural PDF (required)","แบบโครงสร้าง PDF (จำเป็น)"),("Architectural","Architectural PDF (optional)","แบบสถาปัตยกรรม PDF (ถ้ามี)"),("Supporting","Calculations / geotechnical / MEP PDFs (optional)","รายการคำนวณ / รายงานดิน / แบบ MEP (ถ้ามี)")]:
+    for kind,le,lt in [("Structural","Structural PDF(s)","แบบโครงสร้าง PDF"),("Architectural","Architectural PDF (optional)","แบบสถาปัตยกรรม PDF (ถ้ามี)"),("Supporting","Calculations / geotechnical / MEP PDFs (optional)","รายการคำนวณ / รายงานดิน / แบบ MEP (ถ้ามี)")]:
         for f in st.file_uploader(t(le,lt),type=["pdf"],accept_multiple_files=True,key="upload_"+kind+str(st.session_state.get("upload_generation",0))):
             files.append((f.name,kind,f.getvalue()))
+    for f in st.file_uploader(t("Structural IFC model(s) — optional alongside PDFs","โมเดลโครงสร้าง IFC (อัปโหลดร่วมกับ PDF ได้)"),type=["ifc"],accept_multiple_files=True,key="upload_ifc"+str(st.session_state.get("upload_generation",0))):
+        files.append((f.name,"Structural",f.getvalue()))
+    st.caption(t("At least one structural PDF or IFC is required. IFC is used for geometric column screening; PDF drawings are still needed for detailing and drawing completeness.","ต้องมี PDF โครงสร้างหรือ IFC อย่างน้อยหนึ่งไฟล์ ใช้ IFC ตรวจเรขาคณิตเสา ส่วนรายละเอียดและความครบถ้วนของแบบยังต้องใช้ PDF"))
     uploaded_files=files[:]
     if not files and state.get("cloud_id") and st.session_state.get("cloud_files"):
         files=st.session_state.cloud_files
-        st.caption(t("Using saved cloud PDFs.","กำลังใช้ PDF ที่บันทึกบนคลาวด์"))
+        st.caption(t("Using saved cloud files.","กำลังใช้ PDF ที่บันทึกบนคลาวด์"))
     try: active_manifest=manifest(files)
     except Exception as e:
-        st.error(t("One PDF is unreadable or encrypted. Check the files.","ไฟล์ PDF อ่านไม่ได้หรือมีรหัสผ่าน กรุณาตรวจสอบ"));active_manifest=[]
+        st.error(t("A PDF or IFC is invalid or unreadable. Check the files.","ไฟล์ PDF อ่านไม่ได้หรือมีรหัสผ่าน กรุณาตรวจสอบ"));active_manifest=[]
     if active_manifest:
         st.dataframe(pd.DataFrame(active_manifest)[["id","name","type","pages"]],hide_index=True,use_container_width=True)
     matching=bool(active_manifest) and active_manifest==state["manifest"]
@@ -121,18 +125,19 @@ with tabs[0]:
         st.session_state.pop("cloud_save_error",None)
         st.rerun()
     if cloud and matching and not state.get("cloud_id"):
-        st.caption(t("Saving sends the current PDFs and review to your organization's private cloud bucket. Only your authorized Google account can reopen the project in the app.","การบันทึกจะส่ง PDF และผลตรวจไปยังพื้นที่คลาวด์ส่วนตัวขององค์กร บัญชี Google ของคุณเท่านั้นที่เปิดโครงการผ่านแอปได้"))
+        st.caption(t("Saving sends the current documents and review to your organization's private cloud bucket. Only your authorized Google account can reopen the project in the app.","การบันทึกจะส่ง PDF และผลตรวจไปยังพื้นที่คลาวด์ส่วนตัวขององค์กร บัญชี Google ของคุณเท่านั้นที่เปิดโครงการผ่านแอปได้"))
         if st.button(t("Save project to cloud","บันทึกโครงการบนคลาวด์")):
             try:
                 saved=cloud.create(state,files);state.update(saved);st.session_state.cloud_files=files;st.session_state.pop("cloud_projects",None);st.rerun()
             except Exception: st.error(t("Cloud save failed. Check bucket credentials or storage capacity.","บันทึกคลาวด์ไม่สำเร็จ ตรวจสิทธิ์หรือพื้นที่จัดเก็บ"))
 
-    st.caption(t("Resume from a locally saved checkpoint: upload the same PDFs and restore the JSON. Cloud storage is optional; local checkpoint is also available.","เริ่มต่อจากไฟล์บันทึก: อัปโหลด PDF เดิมและกู้คืน JSON สามารถบันทึกคลาวด์หรือใช้ JSON ได้"))
+    st.caption(t("Resume from a locally saved checkpoint: upload the same documents and restore the JSON. Cloud storage is optional; local checkpoint is also available.","เริ่มต่อจากไฟล์บันทึก: อัปโหลด PDF เดิมและกู้คืน JSON สามารถบันทึกคลาวด์หรือใช้ JSON ได้"))
     chk=st.file_uploader(t("Restore review checkpoint","กู้คืนไฟล์ตรวจแบบ"),type=["json"],key="restore")
     if chk and st.button(t("Restore","กู้คืน")):
         try:
             v=json.loads(chk.getvalue())
             if v.get("owner")!=email or v.get("version")!="1.0" or v.get("manifest")!=active_manifest: raise ValueError()
+            v.setdefault("ifc_answers",{})
             if not all(k in v for k in init()) or not isinstance(v["scans"],list) or not isinstance(v["findings"],list) or not isinstance(v["answers"],dict): raise ValueError()
             valid_ids={d["id"]+f":P{i+1}" for d in active_manifest for i in range(d["pages"])}
             if any(s.get("page_id") not in valid_ids for s in v["scans"]):raise ValueError()
@@ -147,7 +152,7 @@ with tabs[1]:
     total=sum(d["pages"] for d in state["manifest"])
     scanned=len(state["scans"])
     st.subheader(t("Inspect drawings","ตรวจแบบ"))
-    st.progress(scanned/max(1,total),text=f"{scanned}/{total} "+t("pages scanned","หน้าที่ตรวจแล้ว"))
+    st.progress(scanned/max(1,total),text=f"{scanned}/{total} "+t("PDF pages / IFC models processed","หน้า PDF / โมเดล IFC ที่ตรวจแล้ว"))
     st.caption(t("Dense drawings: full page + four overlapping high-resolution crops. Each page uses one AI request. Category review uses extracted evidence.","แบบละเอียด: ภาพเต็มหน้า + ภาพย่อยซ้อนกัน 4 ภาพ แต่ละหน้าส่ง AI หนึ่งครั้ง จากนั้นตรวจแยกหมวด"))
     detail=st.checkbox(t("High-resolution crops (recommended)","ใช้ภาพย่อยความละเอียดสูง (แนะนำ)"),True)
     batch=st.selectbox(t("Pages per batch","จำนวนหน้าต่อรอบ"),[1,3,5,10,20],index=2)
@@ -156,10 +161,55 @@ with tabs[1]:
     if not matching and state["manifest"]: st.warning(t("Uploaded PDFs differ from the active review. Re-upload the original set.","PDF ไม่ตรงกับชุดตรวจปัจจุบัน กรุณาอัปโหลดชุดเดิม"))
     if state["language"]!=lang: st.caption(t("AI output language was set when review started; interface language can change independently.","ภาษาผลตรวจ AI กำหนดตอนเริ่มตรวจ ภาษาเมนูเปลี่ยนได้"))
     if state["findings"] and scanned<total: st.warning(t("Review results will be discarded if new pages are scanned. Download a checkpoint first.","ผลตรวจเดิมจะถูกล้างเมื่อสแกนหน้าเพิ่ม ควรบันทึกก่อน"))
-    if st.button(t("Scan next pages / retry failed pages","สแกนหน้าถัดไป / ลองหน้าที่ผิดพลาดใหม่"),type="primary",disabled=not matching or not key or scanned>=total):
+    done={s["page_id"] for s in state["scans"]}
+    ifc_pending=[(i,d) for i,d in enumerate(state["manifest"]) if is_ifc(d) and f'{d["id"]}:P1' not in done]
+    pdf_pending=any(not is_ifc(d) and any(f'{d["id"]}:P{p+1}' not in done for p in range(d["pages"])) for d in state["manifest"])
+    if any(is_ifc(d) for d in state["manifest"]):
+        st.subheader(t("IFC column clear-height check","ตรวจความสูงช่วงโล่งของเสา IFC"))
+        st.caption(t("Local IFC geometry processing; no GPT call. L/(0.3b), b=min(B,D). ≤32: lower screen band; >32–34: review; >34: priority review. L is candidate geometric clear height, not confirmed effective length.","ประมวลผล IFC โดยไม่ใช้ GPT: L/(0.3b), b=min(B,D). ≤32 อยู่ในช่วงคัดกรอง; >32–34 ทบทวน; >34 ควรตรวจเป็นลำดับแรก L คือความสูงช่วงโล่งจากเรขาคณิต ไม่ใช่ความยาวประสิทธิผล"))
+        if st.button(t("Analyze IFC / retry","วิเคราะห์ IFC / ลองใหม่"),type="primary",disabled=not matching or not ifc_pending):
+            i,d=ifc_pending[0];pid=f'{d["id"]}:P1'
+            try:
+                with st.spinner(t("Processing IFC geometry…","กำลังประมวลผลเรขาคณิต IFC…")):
+                    result=extract_ifc(d,files[i][2],state["language"])
+                    state["scans"].append(result);state["errors"].pop(pid,None)
+                    state["findings"]=[];state["reviewed_categories"]=[];state["answers"]={};state["category_errors"]={}
+            except Exception as e:
+                state["errors"][pid]=type(e).__name__
+            persist();st.rerun()
+        ir=ifc_rows(state)
+        if ir:
+            c=st.columns(4)
+            c[0].metric(t("Columns","จำนวนเสา"),len(ir))
+            c[1].metric(t("Above 34","เกิน 34"),sum(r["screen"]=="above_range" for r in ir))
+            c[2].metric(t("32–34 review","ทบทวน 32–34"),sum(r["screen"]=="review_range" for r in ir))
+            c[3].metric(t("Unconfirmed clear height","ช่วงโล่งไม่ยืนยัน"),sum(r["screen"]=="unknown" for r in ir))
+            tbl=pd.DataFrame(ir)
+            cols_show=["Document","member","storey","B_m","D_m","body_height_m","clear_height_m","body_ratio","ratio","screen","geometry_status","Engineer decision","guid"]
+            st.dataframe(tbl.reindex(columns=cols_show),hide_index=True,use_container_width=True)
+            q=[r for r in ir if r["screen"]!="within_lower_limit"]
+            if q:
+                st.caption(t("Select a flagged or unconfirmed column for engineer confirmation.","เลือกเสาที่ต้องทบทวนหรือข้อมูลไม่ยืนยัน"))
+                choices={r["Document"]+"|"+r["guid"]:r for r in q}
+                rid=st.selectbox(t("IFC column","เสา IFC"),list(choices),format_func=lambda k:choices[k]["member"]+" · "+choices[k]["storey"]+" · "+choices[k]["screen"])
+                r=choices[rid]
+                st.write(r["note"]);st.write({"GUID":r["guid"],"support GUIDs":r["support_guids"],"candidate vertical segments [bottom Z, top Z, L] m":r["clear_segments_m"]})
+                old=state["ifc_answers"].get(rid,{})
+                with st.form("ifc_answer_"+rid):
+                    options=["pending","confirmed","issue","skipped"]
+                    choice=st.radio(t("Engineer decision","ผลพิจารณาวิศวกร"),options,index=options.index(old.get("decision","pending")),format_func=lambda x:{"pending":t("Pending","รอตรวจ"),"confirmed":t("Confirmed","ยืนยัน"),"issue":t("Issue / action","ต้องแก้ไข"),"skipped":t("Skipped","ข้าม")}[x])
+                    note=st.text_area(t("Verification / corrected clear height / calculation","ผลยืนยัน / ความสูงช่วงโล่งที่แก้ไข / รายการคำนวณ"),old.get("note",""))
+                    if st.form_submit_button(t("Save column response","บันทึกผลตรวจเสา")):
+                        if choice in {"confirmed","issue"} and not note.strip():st.error(t("Provide supporting evidence.","กรุณาระบุหลักฐาน"))
+                        else:
+                            state["ifc_answers"][rid]={"decision":choice,"note":note.strip(),"reviewer":email,"at":datetime.datetime.now(datetime.timezone.utc).isoformat()};persist();st.rerun()
+        else:
+            for s in state["scans"]:
+                if "ifc_columns" in s.get("scan",{}): st.warning(s["scan"]["summary"]+" "+str(s["scan"].get("unreadable",[])))
+    if st.button(t("Scan next PDF pages / retry failed pages","สแกนหน้า PDF ถัดไป / ลองหน้าที่ผิดพลาดใหม่"),type="primary",disabled=not matching or not key or not pdf_pending):
         client=OpenAI(api_key=key,timeout=180,max_retries=1)
         done={s["page_id"] for s in state["scans"]}
-        pending=[(d,p,files[i][2]) for i,d in enumerate(state["manifest"]) for p in range(d["pages"]) if f'{d["id"]}:P{p+1}' not in done][:batch]
+        pending=[(d,p,files[i][2]) for i,d in enumerate(state["manifest"]) if not is_ifc(d) for p in range(d["pages"]) if f'{d["id"]}:P{p+1}' not in done][:batch]
         prog=st.progress(0)
         for j,(d,p,b) in enumerate(pending):
             pid=f'{d["id"]}:P{p+1}'
@@ -216,7 +266,7 @@ with tabs[2]:
             st.write(r["rule"]);st.caption("; ".join(r["sources"]))
             for e in f["evidence"]:
                 st.write(f'{e["page_id"]} — {e["location"]}: {e["quote"]}')
-                if matching and st.button(t("View page","ดูหน้า")+f' {e["page_id"]}',key=f'view_{choice}_{e["page_id"]}_{f["evidence"].index(e)}'):
+                if matching and not any(is_ifc(d) and e["page_id"].startswith(d["id"]+":") for d in active_manifest) and st.button(t("View page","ดูหน้า")+f' {e["page_id"]}',key=f'view_{choice}_{e["page_id"]}_{f["evidence"].index(e)}'):
                     docid,pid=e["page_id"].split(":P")
                     i=next(i for i,d in enumerate(active_manifest) if d["id"]==docid)
                     _,imgs=page_images(files[i][2],int(pid)-1,False);st.image(imgs[0][1])
@@ -232,14 +282,35 @@ with tabs[2]:
 with tabs[3]:
     st.subheader(t("Inspection report","รายงานผลตรวจ"))
     rows=report_rows(state)
+    ifc_report=ifc_rows(state)
     unresolved=sum(r["Engineer decision"] in {"pending","skipped","issue"} for r in rows)
     cols=st.columns(3);cols[0].metric(t("Scanned pages","สแกนแล้ว"),f"{scanned}/{total}");cols[1].metric(t("Reviewed rules","กฎที่ตรวจ"),f"{len(rows)}/{len(RULES)}");cols[2].metric(t("Unresolved reviewed rules","กฎที่ยังไม่ปิด"),unresolved)
     st.warning(t("Preliminary QA report only; skipped/pending issues and unreviewed pages/rules remain unresolved. No final release is implied.","รายงานตรวจเบื้องต้นเท่านั้น รายการข้าม/รอยืนยัน และหน้า/กฎที่ยังไม่ตรวจยังคงค้างอยู่ ไม่ใช่การอนุมัติแบบ"))
     if rows: st.dataframe(pd.DataFrame(rows)[["ID","Category","AI status","Severity","Engineer decision","Observation","Question"]],hide_index=True,use_container_width=True)
     if state["manifest"]:
         st.download_button(t("Save review checkpoint (JSON)","บันทึกงานตรวจ (JSON)"),json.dumps(state,ensure_ascii=False,indent=2).encode(),"structural.review.json","application/json")
-    if rows:
-        wb=Workbook();ws=wb.active;ws.title="Review";ws.append(list(rows[0]))
+    if ifc_report: 
+        st.subheader(t("IFC column screening results","ผลคัดกรองเสาจาก IFC"))
+        st.dataframe(pd.DataFrame(ifc_report).reindex(columns=["member","storey","clear_height_m","B_m","D_m","ratio","screen","Engineer decision","Engineer note"]),hide_index=True,use_container_width=True)
+    if rows or ifc_report:
+        wb=Workbook();ws=wb.active;ws.title="Review"
+        if rows: ws.append(list(rows[0]))
+        else: ws.append(["No AI checklist items reviewed yet"])
+        if ifc_report:
+            sh=wb.create_sheet("IFC columns")
+            keys=list(dict.fromkeys(k for r in ifc_report for k in r))
+            sh.append(keys)
+            for r in ifc_report:
+                vals=[]
+                for k in keys:
+                    x=r.get(k)
+                    if isinstance(x,(list,dict)):x=json.dumps(x,ensure_ascii=False)
+                    if isinstance(x,str) and x.startswith(("=","+","-","@")):x="'"+x
+                    vals.append(x)
+                sh.append(vals)
+            sh.freeze_panes="A2";sh.auto_filter.ref=sh.dimensions
+            for c in sh[1]:c.font=Font(bold=True)
+
         for r in rows:
             ws.append([("'"+str(x)) if str(x).startswith(("=","+","-","@")) else x for x in r.values()])
         ws.freeze_panes="A2";ws.auto_filter.ref=ws.dimensions
@@ -256,6 +327,15 @@ with tabs[3]:
         doc.add_paragraph(f"Preliminary QA only – scanned pages {scanned}/{total}; reviewed rules {len(rows)}/{len(RULES)}; unresolved reviewed rules {unresolved}. Not design approval.")
         doc.add_paragraph("Pending categories: "+", ".join(c for c in CATEGORIES if c not in state["reviewed_categories"]))
         for d in state["manifest"]:doc.add_paragraph(f'{d["id"]}: {d["name"]} ({d["type"]}, {d["pages"]} pages)')
+        if ifc_report:
+            doc.add_heading("IFC column geometric screening",1)
+            doc.add_paragraph("L/(0.3b), b=min(B,D); 32–34 is an internal review band, not code approval. Candidate face-to-face clear height is not verified effective length.")
+            table=doc.add_table(rows=1,cols=7)
+            for c,label in zip(table.rows[0].cells,["Member","Storey","L clear m","b m","L/(0.3b)","Screen","Engineer"]):c.text=label
+            for r in ifc_report:
+                cells=table.add_row().cells
+                vals=[r["member"],r["storey"],r["clear_height_m"],r["B_m"],r["ratio"],r["screen"],r["Engineer decision"]]
+                for c,x in zip(cells,vals):c.text="" if x is None else str(x)
         for r in rows:
             doc.add_heading(f'{r["ID"]} · {r["Category"]} · {r["Severity"]}',2)
             for k in ["Rule","Source","AI status","Observation","Evidence","Question","Engineer decision","Engineer note"]:doc.add_paragraph(f"{k}: {r[k]}")
