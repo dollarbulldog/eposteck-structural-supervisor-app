@@ -131,13 +131,13 @@ def screening(L,b,lo=LOWER_LIMIT,hi=UPPER_LIMIT):
 
 def compute_column(guid,name,storey,vertices,supports):
     col=rect_geometry(vertices)
-    base={"guid":guid,"member":name,"storey":storey,"geometry_status":"unknown","body_height_m":None,"clear_height_m":None,"B_m":None,"D_m":None,"ratio":None,"body_ratio":None,"screen":"unknown","support_guids":[],"clear_segments_m":[],"note":"Missing, inclined, non-prismatic or irregular column geometry; verify manually."}
+    base={"guid":guid,"member":name,"storey":storey,"geometry_status":"unknown","support_screen":"geometry_unknown","bottom_support_found":None,"top_support_found":None,"body_height_m":None,"clear_height_m":None,"B_m":None,"D_m":None,"ratio":None,"body_ratio":None,"screen":"unknown","support_guids":[],"clear_segments_m":[],"note":"Missing, inclined, non-prismatic or irregular column geometry; verify manually."}
     if col is None:return base
     h=col["z1"]-col["z0"];b=col["B"]
     intervals=detect_supports(col,supports)
     clear,gaps,bot,top=clear_intervals(col,intervals)
     ratio,screen=screening(clear,b);body_ratio,body_screen=screening(h,b)
-    base.update({"geometry_status":"candidate_clear" if clear else "body_only","shape":col["shape"],"bottom_z_m":round(col["z0"],4),"top_z_m":round(col["z1"],4),"B_m":round(b,4),"D_m":round(col["D"],4),"body_height_m":round(h,4),"clear_height_m":round(clear,4) if clear is not None else None,"ratio":ratio,"body_ratio":body_ratio,"body_height_screen":body_screen,"screen":screen if clear is not None else "unknown","support_guids":sorted(set(g for _,_,gg in intervals for g in gg)),"clear_segments_m":[[round(a,4),round(b,4),round(b-a,4)] for a,b in gaps] if clear is not None else [],"bottom_support_found":bot,"top_support_found":top,"note":"Geometry-inferred clear segments; confirm actual lateral restraint, continuity and bracing." if clear is not None else "No reliable pair of end support faces. Modeled body-height ratio is provisional, not clear height."})
+    base.update({"geometry_status":"candidate_clear" if clear else "body_only","shape":col["shape"],"bottom_z_m":round(col["z0"],4),"top_z_m":round(col["z1"],4),"B_m":round(b,4),"D_m":round(col["D"],4),"body_height_m":round(h,4),"clear_height_m":round(clear,4) if clear is not None else None,"ratio":ratio,"body_ratio":body_ratio,"body_height_screen":body_screen,"screen":screen if clear is not None else "unknown","support_guids":sorted(set(g for _,_,gg in intervals for g in gg)),"clear_segments_m":[[round(a,4),round(b,4),round(b-a,4)] for a,b in gaps] if clear is not None else [],"bottom_support_found":bot,"top_support_found":top,"support_screen":"both_candidate_faces" if bot and top else ("bottom_not_detected" if top else ("top_not_detected" if bot else "neither_detected")),"note":"Geometry-inferred clear segments; confirm actual lateral restraint, continuity and bracing." if clear is not None else "No reliable pair of end support faces. Modeled body-height ratio is provisional, not clear height."})
     return base
 
 def inspect_ifc(data):

@@ -2,7 +2,7 @@
 import hashlib, json, re, uuid
 from datetime import datetime, timezone
 from copy import deepcopy
-from engine import manifest, fingerprint, validate_rules, is_ifc
+from engine import manifest, fingerprint, validate_rules, is_ifc, is_excel
 
 RULE_VERSION="1.0"
 MAX_DOC_BYTES=200*1024*1024
@@ -11,6 +11,10 @@ def owner_prefix(email):
 def checked_id(value):
     if not isinstance(value,str) or not re.fullmatch(r"[0-9a-f]{32}",value): raise ValueError("Invalid project ID")
     return value
+def doc_suffix(d):
+    return ".ifc" if is_ifc(d) else ("."+d["format"] if is_excel(d) else ".pdf")
+def doc_mime(d):
+    return {"xlsx":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","xls":"application/vnd.ms-excel","ifc":"application/octet-stream"}.get(d.get("format"),"application/pdf")
 class CloudStore:
     def __init__(self, config, email, client=None):
         self.owner=email.strip().lower()
@@ -43,6 +47,33 @@ class CloudStore:
     def install_rules(self,raw):
         validate_rules(raw)
         self._put("system/rules.json",json.dumps(raw,ensure_ascii=False).encode(),"application/json",IfNoneMatch="*")
+    def get_guidance(self):
+        key=self.prefix+"guidance.json"
+        try:obj=self.client.get_object(Bucket=self.bucket,Key=key)
+        except self.client.exceptions.NoSuchKey:return [],None
+        body=obj["Body"]
+        try:data=body.read(512*1024+1)
+        finally:body.close()
+        if len(data)>512*1024:raise ValueError("Guidance record too large")
+        record=json.loads(data)
+        if record.get("owner")!=self.owner or not isinstance(record.get("entries"),list):raise ValueError("Invalid guidance owner")
+        return record["entries"],obj["ETag"]
+    def _write_guidance(self,entries,etag):
+        if len(entries)>100:raise ValueError("Maximum 100 saved guidance notes")
+        kwargs={"IfMatch":etag} if etag else {"IfNoneMatch":"*"}
+        data=json.dumps({"owner":self.owner,"entries":entries},ensure_ascii=False).encode()
+        self._put(self.prefix+"guidance.json",data,"application/json",**kwargs)
+    def add_guidance(self,rule_id,text):
+        text=str(text).strip()
+        if not re.fullmatch(r"R[0-9]{3,}",rule_id) or not text or len(text)>1600:raise ValueError("Invalid guidance")
+        entries,etag=self.get_guidance()
+        if any(e["rule_id"]==rule_id and e["text"]==text for e in entries):return
+        entries.append({"id":uuid.uuid4().hex,"rule_id":rule_id,"text":text,"created":datetime.now(timezone.utc).isoformat()})
+        self._write_guidance(entries,etag)
+    def remove_guidance(self,guid):
+        entries,etag=self.get_guidance()
+        remaining=[e for e in entries if e["id"]!=guid]
+        if len(remaining)!=len(entries):self._write_guidance(remaining,etag)
     def list(self):
         items=[]
         p=self.client.get_paginator("list_objects_v2")
@@ -60,7 +91,7 @@ class CloudStore:
         pid=uuid.uuid4().hex
         if any(len(b)>MAX_DOC_BYTES for _,_,b in files): raise ValueError("File exceeds maximum")
         for d,(_,_,b) in zip(state["manifest"],files):
-            self._put(self._base(pid)+d["id"]+(".ifc" if is_ifc(d) else ".pdf"),b,"application/octet-stream" if is_ifc(d) else "application/pdf")
+            self._put(self._base(pid)+d["id"]+doc_suffix(d),b,doc_mime(d))
         result=deepcopy(state);result["cloud_id"]=pid
         return self.save(result)
     def save(self,state):
@@ -87,7 +118,7 @@ class CloudStore:
         files=[]
         for d in state["manifest"]:
             if not re.fullmatch(r"D[0-9]{2,}",d["id"]):raise ValueError("Invalid document")
-            b=self._get(self._base(pid)+d["id"]+(".ifc" if is_ifc(d) else ".pdf"),MAX_DOC_BYTES)
+            b=self._get(self._base(pid)+d["id"]+doc_suffix(d),MAX_DOC_BYTES)
             if fingerprint(b)!=d["sha256"]:raise ValueError("Stored document hash mismatch")
             files.append((d["name"],d["type"],b))
         if manifest(files)!=state["manifest"]:raise ValueError("Project manifest mismatch")

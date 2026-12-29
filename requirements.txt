@@ -9,3 +9,4 @@ boto3>=1.40.0
 
 ifcopenshell>=0.8.3,<0.10
 numpy>=1.26
+xlrd>=2.0,<3
