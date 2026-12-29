@@ -94,6 +94,19 @@ class CloudStore:
             self._put(self._base(pid)+d["id"]+doc_suffix(d),b,doc_mime(d))
         result=deepcopy(state);result["cloud_id"]=pid
         return self.save(result)
+    def append_architecture(self,state,files,additions):
+        from engine import is_pdf, invalidate_review
+        if state.get("owner")!=self.owner or manifest(files)!=state.get("manifest"):raise ValueError("Document mismatch")
+        if not additions or any(k!="Architectural" or not n.lower().endswith(".pdf") or len(b)>MAX_DOC_BYTES for n,k,b in additions):raise ValueError("Invalid architectural attachment")
+        result=deepcopy(state);new_manifest=manifest(files+additions)
+        pid=checked_id(state.get("cloud_id"));attached=result.setdefault("cloud_attachments",{})
+        for d,(_,_,b) in zip(new_manifest[len(files):],additions):
+            name=d["id"]+"-"+d["sha256"]+".pdf"
+            self._put(self._base(pid)+name,b,"application/pdf")
+            attached[d["id"]]=name
+        result["manifest"]=new_manifest
+        invalidate_review(result,True)
+        return self.save(result)
     def save(self,state):
         pid=checked_id(state.get("cloud_id"))
         if state.get("owner")!=self.owner: raise ValueError("Owner mismatch")
@@ -118,7 +131,9 @@ class CloudStore:
         files=[]
         for d in state["manifest"]:
             if not re.fullmatch(r"D[0-9]{2,}",d["id"]):raise ValueError("Invalid document")
-            b=self._get(self._base(pid)+d["id"]+doc_suffix(d),MAX_DOC_BYTES)
+            name=state.get("cloud_attachments",{}).get(d["id"],d["id"]+doc_suffix(d))
+            if name not in {d["id"]+doc_suffix(d),d["id"]+"-"+d["sha256"]+".pdf"}:raise ValueError("Invalid attachment path")
+            b=self._get(self._base(pid)+name,MAX_DOC_BYTES)
             if fingerprint(b)!=d["sha256"]:raise ValueError("Stored document hash mismatch")
             files.append((d["name"],d["type"],b))
         if manifest(files)!=state["manifest"]:raise ValueError("Project manifest mismatch")

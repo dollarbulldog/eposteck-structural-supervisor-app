@@ -53,6 +53,33 @@ def manifest(files):
         else:raise ValueError("Only PDF, IFC and Excel files are supported")
         result.append(d)
     return result
+ARCH_CATEGORY="Architectural coordination"
+def doc_ids(docs):
+    return {f'{d["id"]}:P{p+1}' for d in docs for p in range(d["pages"])}
+def pending_pdf(docs,scans,architecture=False):
+    done={s["page_id"] for s in scans}
+    return [(i,d,p) for i,d in enumerate(docs) if is_pdf(d) and ((d["type"]=="Architectural")==architecture) for p in range(d["pages"]) if f'{d["id"]}:P{p+1}' not in done]
+def scoped_review(state,architecture=False):
+    docs=[d for d in state["manifest"] if (is_pdf(d) and d["type"] in {"Structural","Architectural"})] if architecture else [d for d in state["manifest"] if d["type"]!="Architectural"]
+    ids=doc_ids(docs)
+    return docs,[s for s in state["scans"] if s["page_id"] in ids],ids
+def invalidate_review(state,architecture_only=False,structural_only=False):
+    if not architecture_only and not structural_only:
+        state["findings"]=[];state["reviewed_categories"]=[];state["answers"]={};state["category_errors"]={};return
+    affected={r["id"] for r in RULES if (r["category"]==ARCH_CATEGORY)==architecture_only}
+    def keep_category(c):return (c!=ARCH_CATEGORY) if architecture_only else (c==ARCH_CATEGORY)
+    state["findings"]=[f for f in state["findings"] if f["rule_id"] not in affected]
+    state["reviewed_categories"]=[c for c in state["reviewed_categories"] if keep_category(c)]
+    state["answers"]={k:v for k,v in state["answers"].items() if k not in affected}
+    state["category_errors"]={c:v for c,v in state["category_errors"].items() if keep_category(c)}
+def architecture_status(state):
+    docs=state["manifest"]
+    structural=any(is_pdf(d) and d["type"]=="Structural" for d in docs)
+    architectural=any(is_pdf(d) and d["type"]=="Architectural" for d in docs)
+    if not architectural:return "not_requested"
+    if not structural:return "missing_structural_pdf"
+    if ARCH_CATEGORY in state["reviewed_categories"]:return "reviewed"
+    return "pending"
 def extract_ifc(doc,data,language):
     from ifc_check import inspect_ifc
     result=inspect_ifc(data)

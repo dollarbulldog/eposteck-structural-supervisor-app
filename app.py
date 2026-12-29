@@ -25,7 +25,9 @@ if not all(auth.get(x) for x in ("redirect_uri","cookie_secret","client_id","cli
     st.error(t("Administrator must configure Google sign-in secrets.","ผู้ดูแลต้องตั้งค่า Google sign-in secrets"));st.stop()
 if not st.user.is_logged_in:
     st.write(t("Sign in to start your structural drawing review.","เข้าสู่ระบบเพื่อเริ่มตรวจแบบโครงสร้าง"))
-    if st.button(t("Sign in with Google","เข้าสู่ระบบด้วย Google"),type="primary"): st.login()
+    st.markdown("<style>"+Path(__file__).with_name("google_login.css").read_text()+"</style>",unsafe_allow_html=True)
+    with st.container(key="google_login"):
+        if st.button(t("Sign in with Google","เข้าสู่ระบบด้วย Google"),key="google_sign_in"): st.login()
     st.stop()
 email=str(st.user.get("email","")).strip().lower()
 if not st.user.get("email_verified",False) or email not in {str(a).strip().lower() for a in allowed}:
@@ -81,7 +83,13 @@ if state.get("cloud_id") and cloud:
         persist();st.rerun()
 
 
-tabs=st.tabs([t("1. Documents","1. เอกสาร"),t("2. Inspection","2. ตรวจแบบ"),t("3. Questions","3. ตอบคำถาม"),t("4. Report","4. รายงาน")])
+st.markdown("""<style>
+[data-testid="stTabs"] [role="tablist"] {gap:8px;padding:6px 2px;flex-wrap:nowrap;}
+[data-testid="stTabs"] [role="tab"] {border:1px solid rgba(128,128,128,.35);border-radius:10px;padding:10px 13px;min-height:44px;white-space:nowrap;}
+[data-testid="stTabs"] [role="tab"][aria-selected="true"] {background:#16477c;color:white;border-color:#16477c;}
+[data-testid="stTabs"] [data-baseweb="tab-highlight"] {display:none;}
+</style>""",unsafe_allow_html=True)
+tabs=st.tabs([t("🏗️ Structural","🏗️ โครงสร้าง"),t("📐 Architecture","📐 สถาปัตย์"),t("💬 Questions","💬 คำถาม"),t("📋 Report","📋 รายงาน")])
 files=[]
 with tabs[0]:
     st.subheader(t("Project files","ไฟล์โครงการ"))
@@ -95,13 +103,13 @@ with tabs[0]:
             chosen=st.selectbox(t("Select project","เลือกโครงการ"),[d["id"] for d in projects],format_func=lambda pid:next(f'{d["project"]} · {d["scanned"]}/{d["pages"]} items · {d["updated"][:10]}' for d in projects if d["id"]==pid))
             if st.button(t("Open saved project","เปิดโครงการ")):
                 try:
-                    v,b=cloud.open(chosen);st.session_state.review=v;st.session_state.cloud_files=b;st.session_state.upload_generation=st.session_state.get("upload_generation",0)+1;st.session_state.project_name=v["project"];st.session_state.pop("cloud_save_error",None);st.rerun()
+                    v,b=cloud.open(chosen);st.session_state.review=v;st.session_state.cloud_files=b;st.session_state.active_files=b;st.session_state.upload_generation=st.session_state.get("upload_generation",0)+1;st.session_state.arch_generation=st.session_state.get("arch_generation",0)+1;st.session_state.project_name=v["project"];st.session_state.pop("cloud_save_error",None);st.rerun()
                 except Exception: st.error(t("Cannot open this project.","ไม่สามารถเปิดโครงการนี้ได้"))
     project=st.text_input(t("Project name","ชื่อโครงการ"),value=state["project"],key="project_name")
     if state["project"]!=project:
         state["project"]=project
         persist()
-    for kind,le,lt in [("Structural","Structural PDF(s)","แบบโครงสร้าง PDF"),("Architectural","Architectural PDF (optional)","แบบสถาปัตยกรรม PDF (ถ้ามี)"),("Supporting","Supporting PDF(s) (optional)","เอกสารประกอบ PDF (ถ้ามี)")]:
+    for kind,le,lt in [("Structural","Structural PDF(s)","แบบโครงสร้าง PDF"),("Supporting","Supporting PDF(s) (optional)","เอกสารประกอบ PDF (ถ้ามี)")]:
         for f in st.file_uploader(t(le,lt),type=["pdf"],accept_multiple_files=True,key="upload_"+kind+str(st.session_state.get("upload_generation",0))):
             files.append((f.name,kind,f.getvalue()))
     for f in st.file_uploader(t("Structural IFC model(s) — optional alongside PDFs","โมเดลโครงสร้าง IFC (อัปโหลดร่วมกับ PDF ได้)"),type=["ifc"],accept_multiple_files=True,key="upload_ifc"+str(st.session_state.get("upload_generation",0))):
@@ -110,9 +118,9 @@ with tabs[0]:
         files.append((f.name,"PMM",f.getvalue()))
     st.caption(t("Upload any of the three input types. PDF: drawing review; IFC: column clear height and candidate end supports; Excel: reported PMM ratios. Use all three for a complete review.","อัปโหลด PDF เพื่อตรวจแบบ, IFC เพื่อตรวจความสูงช่วงโล่งและจุดรองรับเสา, Excel เพื่อตรวจค่า PMM ใช้ทั้งสามประเภทเพื่อการตรวจที่ครบถ้วน"))
     uploaded_files=files[:]
-    if not files and state.get("cloud_id") and st.session_state.get("cloud_files"):
-        files=st.session_state.cloud_files
-        st.caption(t("Using saved cloud files.","กำลังใช้ไฟล์ที่บันทึกบนคลาวด์"))
+    if not files and state["manifest"]:
+        files=st.session_state.get("active_files") or st.session_state.get("cloud_files",[])
+        if files:st.caption(t("Using active project files.","กำลังใช้ไฟล์โครงการปัจจุบัน"))
     try: active_manifest=manifest(files)
     except Exception as e:
         st.error(t("A PDF, IFC or Excel file is invalid or unreadable. Check the files.","ไฟล์ PDF, IFC หรือ Excel อ่านไม่ได้ กรุณาตรวจสอบ"));active_manifest=[]
@@ -122,6 +130,9 @@ with tabs[0]:
     if st.button(t("Start new review with these files","เริ่มตรวจชุดแบบนี้"),type="primary",disabled=not uploaded_files or not active_manifest):
         st.session_state.review=init()
         st.session_state.review.update(project=project,manifest=active_manifest)
+        st.session_state.active_files=uploaded_files
+        st.session_state.upload_generation=st.session_state.get("upload_generation",0)+1
+        st.session_state.arch_generation=st.session_state.get("arch_generation",0)+1
         st.session_state.pop("cloud_files",None)
         st.session_state.pop("cloud_save_error",None)
         st.rerun()
@@ -132,22 +143,23 @@ with tabs[0]:
                 saved=cloud.create(state,files);state.update(saved);st.session_state.cloud_files=files;st.session_state.pop("cloud_projects",None);st.rerun()
             except Exception: st.error(t("Cloud save failed. Check bucket credentials or storage capacity.","บันทึกคลาวด์ไม่สำเร็จ ตรวจสิทธิ์หรือพื้นที่จัดเก็บ"))
 
-with tabs[1]:
+with tabs[0]:
     total=sum(d["pages"] for d in state["manifest"])
     scanned=len(state["scans"])
+    core_docs,core_scans,core_ids=scoped_review(state)
+    core_total=len(core_ids);core_scanned=len(core_scans)
+    structure_categories=[c for c in CATEGORIES if c!=ARCH_CATEGORY]
     st.subheader(t("Inspect drawings","ตรวจแบบ"))
-    st.progress(scanned/max(1,total),text=f"{scanned}/{total} "+t("PDF pages / IFC models / Excel workbooks processed","หน้า PDF / โมเดล IFC / ไฟล์ Excel ที่ตรวจแล้ว"))
-    st.caption(t("Dense drawings: full page + four overlapping high-resolution crops. Each page uses one AI request. Category review uses extracted evidence.","แบบละเอียด: ภาพเต็มหน้า + ภาพย่อยซ้อนกัน 4 ภาพ แต่ละหน้าส่ง AI หนึ่งครั้ง จากนั้นตรวจแยกหมวด"))
-    detail=st.checkbox(t("High-resolution crops (recommended)","ใช้ภาพย่อยความละเอียดสูง (แนะนำ)"),True)
-    batch=st.selectbox(t("Pages per batch","จำนวนหน้าต่อรอบ"),[1,3,5,10,20],index=2)
+    st.progress(core_scanned/max(1,core_total),text=f"{core_scanned}/{core_total} "+t("Structural items processed","รายการโครงสร้างที่ตรวจแล้ว"))
+    detail=True
     key=secret("OPENAI_API_KEY")
     if not key: st.warning(t("OpenAI API key is not configured.","ยังไม่ได้ตั้งค่า OpenAI API key"))
     if not matching and state["manifest"]: st.warning(t("Uploaded files differ from the active review. Re-upload the original set.","ไฟล์ไม่ตรงกับชุดตรวจปัจจุบัน กรุณาอัปโหลดชุดเดิม"))
     if state["language"]!=lang: st.caption(t("AI output language was set when review started; interface language can change independently.","ภาษาผลตรวจ AI กำหนดตอนเริ่มตรวจ ภาษาเมนูเปลี่ยนได้"))
-    if state["findings"] and scanned<total: st.warning(t("Review results will be discarded if new pages are scanned. Save the existing review if needed.","ผลตรวจเดิมจะถูกล้างเมื่อสแกนหน้าเพิ่ม ควรบันทึกก่อน"))
+    if state["findings"] and core_scanned<core_total: st.warning(t("Review results will be discarded if new pages are scanned. Save the existing review if needed.","ผลตรวจเดิมจะถูกล้างเมื่อสแกนหน้าเพิ่ม ควรบันทึกก่อน"))
     done={s["page_id"] for s in state["scans"]}
     ifc_pending=[(i,d) for i,d in enumerate(state["manifest"]) if is_ifc(d) and f'{d["id"]}:P1' not in done]
-    pdf_pending=any(is_pdf(d) and any(f'{d["id"]}:P{p+1}' not in done for p in range(d["pages"])) for d in state["manifest"])
+    pdf_pending=bool(pending_pdf(state["manifest"],state["scans"]))
     pmm_pending=[(i,d) for i,d in enumerate(state["manifest"]) if is_excel(d) and f'{d["id"]}:P1' not in done]
     if any(is_excel(d) for d in state["manifest"]):
         st.subheader(t("Column PMM ratio check","ตรวจค่า PMM เสา"))
@@ -158,7 +170,7 @@ with tabs[1]:
                 try:
                     result=extract_pmm(d,files[i][2],state["language"])
                     state["scans"].append(result);state["errors"].pop(pid,None)
-                    state["findings"]=[];state["reviewed_categories"]=[];state["answers"]={};state["category_errors"]={}
+                    invalidate_review(state,structural_only=True)
                 except Exception as e:state["errors"][pid]=type(e).__name__
                 persist()
             st.rerun()
@@ -200,7 +212,7 @@ with tabs[1]:
                 with st.spinner(t("Processing IFC geometry…","กำลังประมวลผลเรขาคณิต IFC…")):
                     result=extract_ifc(d,files[i][2],state["language"])
                     state["scans"].append(result);state["errors"].pop(pid,None)
-                    state["findings"]=[];state["reviewed_categories"]=[];state["answers"]={};state["category_errors"]={}
+                    invalidate_review(state,structural_only=True)
             except Exception as e:
                 state["errors"][pid]=type(e).__name__
             persist();st.rerun()
@@ -233,10 +245,10 @@ with tabs[1]:
         else:
             for s in state["scans"]:
                 if "ifc_columns" in s.get("scan",{}): st.warning(s["scan"]["summary"]+" "+str(s["scan"].get("unreadable",[])))
-    if st.button(t("Scan next PDF pages / retry failed pages","สแกนหน้า PDF ถัดไป / ลองหน้าที่ผิดพลาดใหม่"),type="primary",disabled=not matching or not key or not pdf_pending):
+    if st.button(t("Scan all structural PDFs / retry","ตรวจ PDF โครงสร้างทั้งหมด / ลองใหม่"),type="primary",disabled=not matching or not key or not pdf_pending):
         client=OpenAI(api_key=key,timeout=180,max_retries=1)
         done={s["page_id"] for s in state["scans"]}
-        pending=[(d,p,files[i][2]) for i,d in enumerate(state["manifest"]) if is_pdf(d) for p in range(d["pages"]) if f'{d["id"]}:P{p+1}' not in done][:batch]
+        pending=[(d,p,files[i][2]) for i,d,p in pending_pdf(state["manifest"],state["scans"])]
         prog=st.progress(0)
         for j,(d,p,b) in enumerate(pending):
             pid=f'{d["id"]}:P{p+1}'
@@ -245,33 +257,92 @@ with tabs[1]:
                 result=extract_page(client,model,d,p,b,state["language"],detail)
                 state["scans"].append(result); state["errors"].pop(pid,None)
                 # Do not mix findings from earlier incomplete evidence with updated evidence.
-                state["findings"]=[];state["reviewed_categories"]=[];state["answers"]={};state["category_errors"]={}
+                invalidate_review(state)
             except Exception as e:
                 state["errors"][pid]=type(e).__name__
             prog.progress((j+1)/max(1,len(pending)),text=pid)
             persist()
         st.rerun()
-    if state["errors"]: st.warning(t("Failed pages remain unreviewed: ","หน้าที่ตรวจไม่สำเร็จ: ")+", ".join(state["errors"]))
+    if any(p in core_ids for p in state["errors"]): st.warning(t("Failed pages remain unreviewed: ","หน้าที่ตรวจไม่สำเร็จ: ")+", ".join(p for p in state["errors"] if p in core_ids))
     if state["scans"]:
         with st.expander(t("Page inventory / extracted observations","รายการหน้า / ข้อมูลที่อ่านได้")):
-            for s in state["scans"]:
+            for s in core_scans:
                 st.markdown(f'**{s["page_id"]}** · {s["scan"].get("sheet","")} · {s["scan"].get("title","")}')
                 st.write(s["scan"].get("summary",""))
                 st.caption(str(s["scan"].get("unreadable",[])))
     st.divider()
-    st.subheader(t("Review checklist and engineering judgment","ตรวจรายการและข้อสังเกตวิศวกรรม"))
-    st.progress(min(1,len(state["reviewed_categories"])/max(1,len(CATEGORIES))),text=f'{len(state["reviewed_categories"])}/{len(CATEGORIES)} '+t("categories","หมวด"))
-    if not any(d["type"]=="Architectural" for d in state["manifest"]): st.warning(t("No architectural PDFs supplied. Coordination must remain unresolved.","ไม่มีแบบสถาปัตยกรรม ไม่สามารถยืนยันการประสานแบบได้"))
-    if st.button(t("Review next category","ตรวจหมวดถัดไป"),disabled=not rules_ready or not key or not matching or total==0 or scanned!=total or len(state["reviewed_categories"])==len(CATEGORIES)):
-        category=next(c for c in CATEGORIES if c not in state["reviewed_categories"])
+    st.subheader(t("Structural checklist and engineering judgment","ตรวจรายการโครงสร้างและข้อสังเกตวิศวกรรม"))
+    remaining=[c for c in structure_categories if c not in state["reviewed_categories"]]
+    st.progress((len(structure_categories)-len(remaining))/max(1,len(structure_categories)),text=f"{len(structure_categories)-len(remaining)}/{len(structure_categories)} "+t("categories","หมวด"))
+    if st.button(t("Review structural checklist","ตรวจรายการโครงสร้าง"),type="primary",disabled=not rules_ready or not key or not matching or core_total==0 or core_scanned!=core_total or not remaining):
+        for category in remaining:
+            try:
+                with st.spinner(t("Analyzing ","กำลังตรวจ ")+category):
+                    result=review_category(OpenAI(api_key=key,timeout=300,max_retries=1),model,category,core_scans,core_docs,state["language"],guidance)
+                    state["findings"].extend(result);state["reviewed_categories"].append(category);state["category_errors"].pop(category,None)
+            except Exception as e:state["category_errors"][category]=type(e).__name__
+            persist()
+        st.rerun()
+    core_errors={c:v for c,v in state["category_errors"].items() if c!=ARCH_CATEGORY}
+    if core_errors:st.warning(t("Category failed; retry: ","หมวดที่ตรวจไม่สำเร็จ: ")+str(core_errors))
+    if core_total and core_scanned<core_total:st.caption(t("Process structural files before checklist review.","ตรวจไฟล์โครงสร้างก่อนตรวจรายการ"))
+with tabs[1]:
+    st.subheader(t("Architectural agreement (optional)","ตรวจความสอดคล้องสถาปัตย์ (ไม่บังคับ)"))
+    st.caption(t("Compare matching structural and architectural plans for grids, column positions, dimensions, levels, openings and conflicts. Skip this tab if not needed.","เปรียบเทียบแนวกริด ตำแหน่งเสา มิติ ระดับ ช่องเปิด และข้อขัดแย้งของแบบโครงสร้างกับสถาปัตย์ ข้ามได้หากไม่ต้องการ"))
+    arch_files=[(f.name,"Architectural",f.getvalue()) for f in st.file_uploader(t("Architectural PDF(s)","แบบสถาปัตยกรรม PDF"),type=["pdf"],accept_multiple_files=True,key="architecture_"+str(st.session_state.get("arch_generation",0)))]
+    existing_arch=[d for d in state["manifest"] if d["type"]=="Architectural"]
+    if existing_arch:st.dataframe(pd.DataFrame(existing_arch)[["name","pages"]],hide_index=True,use_container_width=True)
+    if not state["manifest"]:st.info(t("Start a structural project in the first tab.","เริ่มโครงการโครงสร้างในแท็บแรก"))
+    if st.button(t("Add architectural PDFs to project","เพิ่มแบบสถาปัตย์ในโครงการ"),disabled=not matching or not arch_files):
         try:
-            with st.spinner(t("Analyzing ","กำลังตรวจ ")+category):
-                result=review_category(OpenAI(api_key=key,timeout=300,max_retries=1),model,category,state["scans"],state["manifest"],state["language"],guidance)
-                state["findings"].extend(result);state["reviewed_categories"].append(category);state["category_errors"].pop(category,None)
-        except Exception as e: state["category_errors"][category]=type(e).__name__
-        persist();st.rerun()
-    if state["category_errors"]: st.warning(t("Category failed; retry: ","หมวดที่ตรวจไม่สำเร็จ: ")+str(state["category_errors"]))
-    if total and scanned<total: st.caption(t("All pages must be scanned before category review.","ต้องสแกนทุกหน้าก่อนตรวจแต่ละหมวด"))
+            existing={d["sha256"] for d in existing_arch}
+            additions=[]
+            for f in arch_files:
+                h=fingerprint(f[2])
+                if h not in existing:additions.append(f);existing.add(h)
+            if additions:
+                full=files+additions
+                combined=manifest(full)
+                if state.get("cloud_id"):
+                    saved=cloud.append_architecture(state,files,additions);state.update(saved);st.session_state.cloud_files=full
+                else:
+                    state["manifest"]=combined;invalidate_review(state,True)
+                st.session_state.active_files=full
+            st.session_state.arch_generation=st.session_state.get("arch_generation",0)+1
+            st.rerun()
+        except Exception:st.error(t("Could not add architectural files. Check PDFs or reopen the cloud project.","เพิ่มแบบสถาปัตย์ไม่ได้ กรุณาตรวจไฟล์หรือเปิดโครงการใหม่"))
+    arch_status=architecture_status(state)
+    if arch_status=="not_requested":st.info(t("Not requested — structural review can be completed without this check.","ไม่ได้ร้องขอ — ตรวจโครงสร้างได้โดยไม่ต้องตรวจส่วนนี้"))
+    elif arch_status=="missing_structural_pdf":st.warning(t("Structural PDFs are needed for architectural comparison.","ต้องมี PDF โครงสร้างเพื่อเปรียบเทียบ"))
+    elif arch_status=="reviewed":st.success(t("Architectural comparison completed; see Questions and Report.","ตรวจเปรียบเทียบแล้ว ดูคำถามและรายงาน"))
+    else:st.info(t("Architectural comparison pending.","รอตรวจเปรียบเทียบแบบ"))
+    arch_docs,arch_scans,arch_ids=scoped_review(state,True)
+    if arch_status in {"pending","reviewed"}:
+        st.progress(len(arch_scans)/max(1,len(arch_ids)),text=f"{len(arch_scans)}/{len(arch_ids)} "+t("PDF pages processed","หน้า PDF ที่ตรวจแล้ว"))
+        if st.button(t("Check architectural agreement","ตรวจความสอดคล้องแบบ"),type="primary",disabled=not matching or not key or not rules_ready or ARCH_CATEGORY not in CATEGORIES or arch_status=="reviewed"):
+            client=OpenAI(api_key=key,timeout=180,max_retries=1)
+            pending=[(i,d,p) for i,d,p in pending_pdf(state["manifest"],state["scans"])+pending_pdf(state["manifest"],state["scans"],True) if d["id"] in {x["id"] for x in arch_docs}]
+            prog=st.progress(0)
+            for j,(i,d,p) in enumerate(pending):
+                pid=f'{d["id"]}:P{p+1}'
+                try:
+                    result=extract_page(client,model,d,p,files[i][2],state["language"],True)
+                    state["scans"].append(result);state["errors"].pop(pid,None)
+                    invalidate_review(state,d["type"]=="Architectural")
+                except Exception as e:state["errors"][pid]=type(e).__name__
+                prog.progress((j+1)/max(1,len(pending)),text=pid);persist()
+            docs,evidence,expected=scoped_review(state,True)
+            if {s["page_id"] for s in evidence}==expected:
+                try:
+                    with st.spinner(t("Comparing drawings…","กำลังเปรียบเทียบแบบ…")):
+                        result=review_category(OpenAI(api_key=key,timeout=300,max_retries=1),model,ARCH_CATEGORY,evidence,docs,state["language"],guidance)
+                        invalidate_review(state,True);state["findings"].extend(result);state["reviewed_categories"].append(ARCH_CATEGORY)
+                except Exception as e:state["category_errors"][ARCH_CATEGORY]=type(e).__name__
+                persist()
+            st.rerun()
+        if ARCH_CATEGORY in state["category_errors"]:st.warning(t("Comparison failed; retry.","เปรียบเทียบไม่สำเร็จ กรุณาลองใหม่"))
+        failed=[p for p in state["errors"] if p in arch_ids]
+        if failed:st.warning(t("Unprocessed pages: ","หน้าที่ยังตรวจไม่สำเร็จ: ")+", ".join(failed))
 with tabs[2]:
     st.subheader(t("Engineer questions","คำถามสำหรับวิศวกร"))
     with st.expander(t("Saved engineering guidance for future projects","แนวทางวิศวกรสำหรับโครงการในอนาคต")):
@@ -291,7 +362,7 @@ with tabs[2]:
     st.caption(f'{answer_count}/{len(state["findings"])} '+t("engineer responses","คำตอบวิศวกร"))
     pending_only=st.checkbox(t("Show unanswered only","แสดงเฉพาะที่ยังไม่ตอบ"),True)
     category_filter=st.selectbox(t("Category","หมวด"),["All"]+CATEGORIES)
-    ordered=sorted([f for f in state["findings"] if rules_ready and f["rule_id"] in RULE_MAP],key=lambda f:({"critical":0,"major":1,"minor":2,"info":3}[f["severity"]],f["status"]!="concern",f["rule_id"]))
+    ordered=sorted([f for f in state["findings"] if rules_ready and f["rule_id"] in RULE_MAP and (architecture_status(state)!="not_requested" or RULE_MAP[f["rule_id"]]["category"]!=ARCH_CATEGORY)],key=lambda f:({"critical":0,"major":1,"minor":2,"info":3}[f["severity"]],f["status"]!="concern",f["rule_id"]))
     filtered=[f for f in ordered if (category_filter=="All" or RULE_MAP[f["rule_id"]]["category"]==category_filter) and (not pending_only or state["answers"].get(f["rule_id"],{}).get("decision","pending")=="pending")]
     if filtered:
         choice=st.selectbox(t("Question","คำถาม"),[f["rule_id"] for f in filtered],format_func=lambda rid:f'{rid} · {RULE_MAP[rid]["category"]} · {next(f["question"] for f in filtered if f["rule_id"]==rid)[:110]}')
@@ -326,11 +397,15 @@ with tabs[2]:
 with tabs[3]:
     st.subheader(t("Inspection report","รายงานผลตรวจ"))
     rows=report_rows(state) if rules_ready else []
+    if architecture_status(state)=="not_requested":rows=[r for r in rows if r["Category"]!=ARCH_CATEGORY]
     ifc_report=ifc_rows(state)
     pmm_report=pmm_rows(state)
     pmm_governing=pmm_rows(state,True)
+    arch_status=architecture_status(state)
+    required_rules=[r for r in RULES if r["category"]!=ARCH_CATEGORY or arch_status!="not_requested"]
+    st.caption(t("Architectural agreement: ","ความสอดคล้องสถาปัตย์: ")+{"not_requested":t("Not requested","ไม่ได้ร้องขอ"),"missing_structural_pdf":t("Missing structural PDF","ไม่มี PDF โครงสร้าง"),"pending":t("Pending","รอตรวจ"),"reviewed":t("Reviewed","ตรวจแล้ว")}[arch_status])
     unresolved=sum(r["Engineer decision"] in {"pending","skipped","issue"} for r in rows)
-    cols=st.columns(3);cols[0].metric(t("Scanned pages","สแกนแล้ว"),f"{scanned}/{total}");cols[1].metric(t("Reviewed rules","กฎที่ตรวจ"),f"{len(rows)}/{len(RULES)}");cols[2].metric(t("Unresolved reviewed rules","กฎที่ยังไม่ปิด"),unresolved)
+    cols=st.columns(3);cols[0].metric(t("Scanned pages","สแกนแล้ว"),f"{scanned}/{total}");cols[1].metric(t("Reviewed rules","กฎที่ตรวจ"),f"{len(rows)}/{len(required_rules)}");cols[2].metric(t("Unresolved reviewed rules","กฎที่ยังไม่ปิด"),unresolved)
     st.warning(t("Preliminary QA report only; skipped/pending issues and unreviewed pages/rules remain unresolved. No final release is implied.","รายงานตรวจเบื้องต้นเท่านั้น รายการข้าม/รอยืนยัน และหน้า/กฎที่ยังไม่ตรวจยังคงค้างอยู่ ไม่ใช่การอนุมัติแบบ"))
     if rows: st.dataframe(pd.DataFrame(rows)[["ID","Category","AI status","Severity","Engineer decision","Observation","Question"]],hide_index=True,use_container_width=True)
     if ifc_report: 
@@ -372,14 +447,15 @@ with tabs[3]:
         for col,width in zip("ABCDEFGHIJK",[12,24,65,35,24,14,65,65,65,24,65]):ws.column_dimensions[col].width=width
         for row in ws.iter_rows(min_row=2):
             for c in row:c.alignment=Alignment(wrap_text=True,vertical="top")
-        meta=wb.create_sheet("Coverage");meta.append(["Project",state["project"]]);meta.append(["Reviewer",email]);meta.append(["Scanned pages",f"{scanned}/{total}"]);meta.append(["Reviewed rules",f"{len(rows)}/{len(RULES)}"]);meta.append(["Disclaimer","Preliminary QA only; not approval"]);meta.append(["Document ID","File","Type","Pages"])
+        meta=wb.create_sheet("Coverage");meta.append(["Project",state["project"]]);meta.append(["Reviewer",email]);meta.append(["Scanned pages",f"{scanned}/{total}"]);meta.append(["Reviewed rules",f"{len(rows)}/{len(required_rules)}"]);meta.append(["Disclaimer","Preliminary QA only; not approval"]);meta.append(["Document ID","File","Type","Pages"])
         for d in state["manifest"]:meta.append([d["id"],d["name"],d["type"],d["pages"]])
-        meta.append(["Pending categories",", ".join(c for c in CATEGORIES if c not in state["reviewed_categories"])])
+        meta.append(["Architectural agreement",arch_status]);meta.append(["Pending categories",", ".join(c for c in CATEGORIES if c not in state["reviewed_categories"] and (c!=ARCH_CATEGORY or arch_status!="not_requested"))])
         meta.append(["Failed pages",", ".join(state["errors"])])
         buf=io.BytesIO();wb.save(buf)
         doc=Document();doc.add_heading("STRUCTURAL CHECK SUPERVISOR™",0);doc.add_paragraph(f"{state['project']} | {email}")
-        doc.add_paragraph(f"Preliminary QA only – scanned pages {scanned}/{total}; reviewed rules {len(rows)}/{len(RULES)}; unresolved reviewed rules {unresolved}. Not design approval.")
-        doc.add_paragraph("Pending categories: "+", ".join(c for c in CATEGORIES if c not in state["reviewed_categories"]))
+        doc.add_paragraph(f"Preliminary QA only – scanned pages {scanned}/{total}; reviewed rules {len(rows)}/{len(required_rules)}; unresolved reviewed rules {unresolved}. Not design approval.")
+        doc.add_paragraph("Architectural agreement: "+arch_status)
+        doc.add_paragraph("Pending categories: "+", ".join(c for c in CATEGORIES if c not in state["reviewed_categories"] and (c!=ARCH_CATEGORY or arch_status!="not_requested")))
         for d in state["manifest"]:doc.add_paragraph(f'{d["id"]}: {d["name"]} ({d["type"]}, {d["pages"]} pages)')
         if ifc_report:
             doc.add_heading("IFC column geometric screening",1)
