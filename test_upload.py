@@ -26,5 +26,5 @@ class TestUpload(unittest.TestCase):
         self.assertEqual(len(calls),1)
         kw={k.arg:ast.literal_eval(k.value) for k in calls[0].keywords if k.arg in {"type","accept_multiple_files"}}
         self.assertTrue(kw["accept_multiple_files"])
-        self.assertEqual(set(kw["type"]),{"pdf","ifc","xlsx","xls"})
+        self.assertEqual(set(kw["type"]),{"pdf","ifc","xlsx","xls","e2k"})
 if __name__=="__main__":unittest.main()

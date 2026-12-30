@@ -144,7 +144,11 @@ def inspect_ifc(data):
     import ifcopenshell
     import ifcopenshell.geom
     import ifcopenshell.util.element
-    model=ifcopenshell.file.from_string(data.decode("utf-8-sig",errors="strict"))
+    import re
+    text=data.decode("utf-8-sig",errors="strict")
+    legacy=bool(re.search(r"FILE_SCHEMA\s*\(\s*\(\s*'IFC2X2_FINAL'",text,re.I))
+    if legacy:text=re.sub(r"(?i)(FILE_SCHEMA\s*\(\s*\(\s*')IFC2X2_FINAL(')",r"\g<1>IFC2X3\2",text,count=1)
+    model=ifcopenshell.file.from_string(text)
     settings=ifcopenshell.geom.settings()
     settings.set("use-world-coords",True)
     settings.set("convert-back-units",False) # IfcOpenShell's default metre geometry
@@ -176,5 +180,11 @@ def inspect_ifc(data):
             row=compute_column(guid,name,storey,[],[])
         results.append(row)
     warnings=[]
+    if legacy:
+        warnings.append("Legacy IFC2X2_FINAL read using IFC2X3 compatibility interpretation; all geometry and face detections provisional. Re-export IFC2X3/IFC4 and confirm results before relying on them.")
+        for row in results:
+            row["legacy_compatibility"]=True
+            row["note"]+=" Legacy schema interpretation: provisional."
+            if row["screen"]=="within_lower_limit":row["screen"]="unknown"
     if missing_supports:warnings.append(f"{missing_supports} slab/beam/footing geometries could not be processed; clear-height estimates may be incomplete.")
-    return {"schema":model.schema,"columns":results,"warnings":warnings}
+    return {"schema":"IFC2X2_FINAL (compatibility read)" if legacy else model.schema,"columns":results,"warnings":warnings}

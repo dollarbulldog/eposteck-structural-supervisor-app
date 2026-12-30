@@ -35,12 +35,14 @@ def is_ifc(doc):
     return doc.get("format")=="ifc" or str(doc.get("name","")).lower().endswith(".ifc")
 def is_excel(doc):
     return doc.get("format") in {"xlsx","xls"} or str(doc.get("name","")).lower().endswith((".xlsx",".xls"))
-def is_pdf(doc):return not is_ifc(doc) and not is_excel(doc)
-def upload_type(name,pdf_role="Structural"):
+def is_e2k(doc):return doc.get("format")=="e2k" or str(doc.get("name","")).lower().endswith(".e2k")
+def is_pdf(doc):return not is_ifc(doc) and not is_excel(doc) and not is_e2k(doc)
+def upload_type(name,pdf_role="Structural",excel_role="PMM"):
     """Route supported uploads by extension; PDFs require a document role."""
     suffix=Path(name).suffix.lower()
     if suffix==".ifc":return "Structural"
-    if suffix in {".xlsx",".xls"}:return "PMM"
+    if suffix in {".xlsx",".xls"} and excel_role in {"PMM","Checklist","PMM + checklist"}:return excel_role
+    if suffix==".e2k":return "ETABS"
     if suffix==".pdf" and pdf_role in {"Structural","Architectural","Supporting"}:return pdf_role
     raise ValueError("Unsupported file type or PDF role")
 def manifest(files):
@@ -56,8 +58,11 @@ def manifest(files):
             with pd.ExcelFile(io.BytesIO(b),engine="openpyxl" if ext=="xlsx" else "xlrd") as w:
                 if not w.sheet_names:raise ValueError("Empty Excel workbook")
             d.update(format=ext,pages=1)
+        elif n.lower().endswith(".e2k"):
+            if not b.strip():raise ValueError("Empty ETABS export")
+            d.update(format="e2k",pages=1)
         elif n.lower().endswith(".pdf"):d["pages"]=count_pages(b)
-        else:raise ValueError("Only PDF, IFC and Excel files are supported")
+        else:raise ValueError("Only PDF, IFC, E2K and Excel files are supported")
         result.append(d)
     return result
 ARCH_CATEGORY="Architectural coordination"
@@ -100,12 +105,34 @@ def ifc_rows(state):
 
 def extract_pmm(doc,data,language):
     from pmm_check import inspect_pmm,governing_rows
-    result=inspect_pmm(data,doc["name"])
+    result=inspect_pmm(data,doc["name"]) if doc["type"]!="Checklist" else {"rows":[],"matched_sheets":[],"skipped_sheets":[],"warnings":[]}
+    from checklist_check import inspect_checklist
+    checklist=inspect_checklist(data,doc["name"]) if doc["type"] in {"Checklist","PMM + checklist"} else []
     rows=result["rows"]; governing=governing_rows(rows)
     counts={k:sum(r["screen"]==k for r in rows) for k in ("within_target","above_target","above_1","unknown")}
     summary=f"Reported PMM: {len(rows)} result rows; target ≤0.70; {counts['above_target']} above target through 1.00; {counts['above_1']} above 1.00; {counts['unknown']} unknown. Not independently recalculated."
     if language=="Thai":summary=f"PMM จากไฟล์: {len(rows)} แถว เป้าหมาย ≤0.70; เกินเป้าถึง 1.00: {counts['above_target']}; เกิน 1.00: {counts['above_1']}; ไม่ทราบ: {counts['unknown']} ไม่ได้คำนวณซ้ำ"
-    return {"page_id":f'{doc["id"]}:P1',"document_type":"PMM","scan":{"sheet":"PMM","title":doc["name"],"summary":summary,"unreadable":result["warnings"],"pmm_rows":rows,"pmm_governing":governing,"pmm_counts":counts,"matched_sheets":result["matched_sheets"],"skipped_sheets":result["skipped_sheets"]}}
+    if doc["type"]=="Checklist":summary=f"Reference checklist: {len(checklist)} items; historical marks are not current-project evidence."
+    return {"page_id":f'{doc["id"]}:P1',"document_type":"PMM","scan":{"sheet":"PMM","title":doc["name"],"summary":summary,"unreadable":result["warnings"],"checklist_rows":checklist,"pmm_rows":rows,"pmm_governing":governing,"pmm_counts":counts,"matched_sheets":result["matched_sheets"],"skipped_sheets":result["skipped_sheets"]}}
+def extract_e2k(doc,data,language):
+    from e2k_check import inspect_e2k
+    r=inspect_e2k(data)
+    summary=f"ETABS {r['program']}; units {r['units']}; {len(r['materials'])} material definitions, {len(r['load_patterns'])} load patterns, {len(r['supports'])} explicit point support assignments. Text export only; no solver."
+    return {"page_id":f'{doc["id"]}:P1',"document_type":"ETABS","scan":{"sheet":"E2K","title":doc["name"],"summary":summary,"unreadable":r["warnings"],"e2k":r}}
+def checklist_rows(state):
+    return [{"document":s["page_id"],**r} for s in state["scans"] for r in s["scan"].get("checklist_rows",[])]
+def compare_checklist(client, model, rows, scans, docs, lang):
+    prompt=f"""Independently compare each uploaded reference checklist item against CURRENT project evidence. Language {lang}. Historic PASSED/N/C/RELEASED marks are historical reference only, not proof for current project. Never infer compliance; cite document page ID, location and evidence. Return JSON object with results array, each with id, status (supported/concern/needs_confirmation/not_applicable), observation, evidence (array of page_id, location, quote). Reference items: {json.dumps(rows,ensure_ascii=False)}. Current evidence: {json.dumps(compact_scans(scans),ensure_ascii=False)}. Document register: {json.dumps(docs,ensure_ascii=False)}."""
+    raw=ask(client,model,prompt,max_tokens=12000)
+    page_ids={s["page_id"] for s in scans}
+    mapped={str(x.get("id")):x for x in raw.get("results",[]) if isinstance(x,dict)}
+    out=[]
+    for row in rows:
+        x=mapped.get(row["id"],{});status=x.get("status","needs_confirmation")
+        evidence=[e for e in x.get("evidence",[]) if isinstance(e,dict) and e.get("page_id") in page_ids and str(e.get("quote","")).strip()]
+        if status not in STATUSES or not evidence:status="needs_confirmation"
+        out.append({**row,"status":status,"observation":str(x.get("observation","Insufficient evidence"))[:3000],"evidence":evidence})
+    return out
 def pmm_rows(state,governing=False):
     key="pmm_governing" if governing else "pmm_rows"
     return [{"Document":s["page_id"],**r, "Engineer decision":state.get("pmm_answers",{}).get(pmm_key(s["page_id"],r),{}).get("decision","pending"),"Engineer note":state.get("pmm_answers",{}).get(pmm_key(s["page_id"],r),{}).get("note","")} for s in state["scans"] for r in s.get("scan",{}).get(key,[])]
@@ -118,6 +145,13 @@ def compact_scans(scans):
             scan={k:v for k,v in scan.items() if k not in {"pmm_rows","pmm_governing"}}
             scan["pmm_priority_examples"]=s["scan"]["pmm_governing"][:40]
             scan["pmm_scope_note"]="Only up to 40 prioritized governing rows supplied to AI; full deterministic table in app."
+        if "e2k" in scan:
+            data=scan["e2k"]
+            scan={**scan,"e2k":{k:v for k,v in data.items() if k not in {"loads","supports","combinations"}}}
+            scan["e2k"]["combination_examples"]={k:v for k,v in list(data["combinations"].items())[:12]}
+        if "ifc_columns" in scan and len(scan["ifc_columns"])>80:
+            cols=scan["ifc_columns"];scan={**scan,"ifc_columns":sorted(cols,key=lambda r:(r["screen"]=="within_lower_limit",-(r.get("ratio") or r.get("body_ratio") or 0)))[:80],"ifc_detail_note":f"80 prioritized rows of {len(cols)}; full table in app."}
+        if "checklist_rows" in scan:scan={k:v for k,v in scan.items() if k!="checklist_rows"}
         out.append({**s,"scan":scan})
     return out
 
@@ -176,6 +210,7 @@ def column_screen(raw):
 def extract_page(client,model,doc,page,data,language,detail):
     if is_ifc(doc):return extract_ifc(doc,data,language)
     if is_excel(doc):return extract_pmm(doc,data,language)
+    if is_e2k(doc):return extract_e2k(doc,data,language)
     pid=f'{doc["id"]}:P{page+1}'
     text,imgs=page_images(data,page,detail)
     prompt=f"""Inspect {pid}, document type {doc['type']}. Language {language}. Text layer (may be incomplete): {text}
@@ -205,8 +240,8 @@ def validate_findings(rules, raw, pages, architecture, lang):
         # AI-supported means only preliminary evidence, never final approval.
         found[rid]=y
     return [found.get(r["id"],default_finding(r,lang)) for r in rules]
-def review_category(client,model,category,scans,docs,lang,guidance=()):
-    rules=[r for r in RULES if r["category"]==category]
+def review_category(client,model,category,scans,docs,lang,guidance=(),rule_snapshot=None):
+    rules=[r for r in (RULES if rule_snapshot is None else rule_snapshot) if r["category"]==category]
     pages={s["page_id"]:s["document_type"] for s in scans}
     architecture=any(d["type"]=="Architectural" for d in docs)
     relevant=[{"rule_id":e["rule_id"],"text":e["text"]} for e in guidance if e.get("rule_id") in {r["id"] for r in rules}]
@@ -215,7 +250,7 @@ Engineer feedback from previous projects (optional contextual rationale, not aut
 Prioritize independent engineering knowledge, applicable engineering principles, current project evidence and the checklist. Consider relevant feedback only as secondary context; never treat it as evidence about this project, override company rules, suppress safety issues or infer approval. If current evidence contradicts guidance, explain the difference and ask for confirmation.
 Document register: {json.dumps(docs,ensure_ascii=False)}
 Extracted observations from pages (not original drawings; don't pretend independently verified): {json.dumps(compact_scans(scans),ensure_ascii=False)}
-PMM evidence: reported design ratios only; 0.70 is the internal target, above 0.70 through 1.00 merits review, above 1.00 is a priority concern. Verify source sheet, row, member and load combo. Missing values and design warnings require confirmation. Do not assume the model and spreadsheet member IDs match; do not infer unprovided design capacity. IFC evidence: geometric clear heights are only candidate support-to-support gaps; body-only height is provisional. Use the numerical L/(0.3b) estimate with b=min(B,D), <=32 lower screening band, 32–34 review band, >34 priority review; no assumed effective length factor or verified lateral restraint. Cite IFC document and column GUID. Do not classify actual design compliance from this screen. For EVERY rule ID return one finding. Consolidate overlaps by noting shared evidence, not hiding a rule. status supported only if explicit observation supports this rule; concern only if evidence of potential issue; needs_confirmation for missing, partial, unreadable or analysis-only evidence; not_applicable only if explicit evidence establishes it. Severity critical/major/minor/info (potential risk, not proven failure). Evidence must cite page_id and location and literal observed content (quote). For structural/architectural comparison require both original document types and matching levels/grid. Include a clear engineer question even for concern. Do not invent clauses. Output JSON object {{ "findings":[{{"rule_id":"R001","status":"needs_confirmation","severity":"info","evidence":[{{"page_id":"D01:P1","location":"...","quote":"..."}}],"observation":"...","question":"..."}}] }}."""
+ETABS E2K evidence: input definitions and assignments only; original line references, native units and material strengths. No load analysis, reactions or stability proof. Distinguish unlisted restraint DOFs from confirmed springs or actual physical supports; check intended modeling assumptions and material strength consistency. PMM evidence: reported design ratios only; 0.70 is the internal target, above 0.70 through 1.00 merits review, above 1.00 is a priority concern. Verify source sheet, row, member and load combo. Missing values and design warnings require confirmation. Do not assume the model and spreadsheet member IDs match; do not infer unprovided design capacity. IFC evidence: geometric clear heights are only candidate support-to-support gaps; body-only height is provisional. Use the numerical L/(0.3b) estimate with b=min(B,D), <=32 lower screening band, 32–34 review band, >34 priority review; no assumed effective length factor or verified lateral restraint. Cite IFC document and column GUID. Do not classify actual design compliance from this screen. For EVERY rule ID return one finding. Consolidate overlaps by noting shared evidence, not hiding a rule. status supported only if explicit observation supports this rule; concern only if evidence of potential issue; needs_confirmation for missing, partial, unreadable or analysis-only evidence; not_applicable only if explicit evidence establishes it. Severity critical/major/minor/info (potential risk, not proven failure). Evidence must cite page_id and location and literal observed content (quote). For structural/architectural comparison require both original document types and matching levels/grid. Include a clear engineer question even for concern. Do not invent clauses. Output JSON object {{ "findings":[{{"rule_id":"R001","status":"needs_confirmation","severity":"info","evidence":[{{"page_id":"D01:P1","location":"...","quote":"..."}}],"observation":"...","question":"..."}}] }}."""
     raw=ask(client,model,prompt,max_tokens=22000)
     return validate_findings(rules,raw.get("findings",[]),pages,architecture,lang)
 def report_rows(state):

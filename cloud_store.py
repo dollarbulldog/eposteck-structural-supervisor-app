@@ -2,7 +2,7 @@
 import hashlib, json, re, uuid
 from datetime import datetime, timezone
 from copy import deepcopy
-from engine import manifest, fingerprint, validate_rules, is_ifc, is_excel
+from engine import manifest, fingerprint, validate_rules, is_ifc, is_excel, is_e2k
 
 RULE_VERSION="1.0"
 MAX_DOC_BYTES=200*1024*1024
@@ -12,9 +12,9 @@ def checked_id(value):
     if not isinstance(value,str) or not re.fullmatch(r"[0-9a-f]{32}",value): raise ValueError("Invalid project ID")
     return value
 def doc_suffix(d):
-    return ".ifc" if is_ifc(d) else ("."+d["format"] if is_excel(d) else ".pdf")
+    return ".e2k" if is_e2k(d) else ".ifc" if is_ifc(d) else ("."+d["format"] if is_excel(d) else ".pdf")
 def doc_mime(d):
-    return {"xlsx":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","xls":"application/vnd.ms-excel","ifc":"application/octet-stream"}.get(d.get("format"),"application/pdf")
+    return {"xlsx":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","xls":"application/vnd.ms-excel","ifc":"application/octet-stream","e2k":"text/plain"}.get(d.get("format"),"application/pdf")
 class CloudStore:
     def __init__(self, config, email, client=None):
         self.owner=email.strip().lower()
