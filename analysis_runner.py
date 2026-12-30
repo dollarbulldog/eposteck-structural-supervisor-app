@@ -5,22 +5,24 @@ from threading import Thread
 from contextvars import copy_context
 from collections import deque
 from engine import *
-DEFAULTS={"pdf":True,"ifc":True,"pmm":True,"e2k":True,"architecture":False,"checklist":True,"ai":True}
+DEFAULTS={"pdf":True,"ifc":True,"pmm":True,"e2k":True,"pile":True,"architecture":False,"checklist":True,"ai":True}
 def selected(doc,o):
-    if is_e2k(doc):return o["e2k"]
+    if is_e2k(doc):return o["e2k"] or o.get("pile",False)
     if is_ifc(doc):return o["ifc"]
-    if is_excel(doc):return (doc["type"]!="Checklist" and o["pmm"]) or (doc["type"] in {"Checklist","PMM + checklist"} and o["checklist"])
+    if is_excel(doc):return o.get("pile",False) or (doc["type"]!="Checklist" and o["pmm"]) or (doc["type"] in {"Checklist","PMM + checklist"} and o["checklist"])
     if doc["type"]=="Architectural":return o["architecture"]
     return o["pdf"] or (o["architecture"] and doc["type"]=="Structural")
 def core_selected(d,o):
     if not selected(d,o) or d["type"] in {"Architectural","Checklist"}:return False
     if is_pdf(d):return o["pdf"]
-    if is_excel(d):return o["pmm"]
+    if is_excel(d):return o["pmm"] or o.get("pile",False)
     return True
 def evidence_for(state,o,arch=False):
     docs=[d for d in state["manifest"] if (is_pdf(d) and d["type"] in {"Structural","Architectural"})] if arch else [d for d in state["manifest"] if core_selected(d,o)]
     ids=doc_ids(docs)
     scans=[s for s in state["scans"] if s["page_id"] in ids]
+    if not o.get("pile"):
+        scans=[{**s,"scan":{k:v for k,v in s["scan"].items() if k not in {"pile_rows","pile_warnings","pile_sheets"}}} for s in scans]
     return docs,scans,ids
 def launch(fn,*args):
     f=Future()
@@ -36,7 +38,7 @@ def run_ai(fn,key,timeout,*args):
     with OpenAI(api_key=key,timeout=timeout,max_retries=1) as client:
         return fn(client,*args)
 def scan_tasks(state,o):
-    done={s["page_id"] for s in state["scans"] if "e2k" not in s["scan"] or "column_geometry" in s["scan"]["e2k"]}
+    done={s["page_id"] for s in state["scans"] if ("e2k" not in s["scan"] or s["scan"]["e2k"].get("column_geometry",{}).get("point_mapping_version")==1) and (not o.get("pile") or "pmm_rows" not in s["scan"] or "pile_rows" in s["scan"])}
     return [("scan",i,p) for i,d in enumerate(state["manifest"]) if selected(d,o) for p in range(d["pages"]) if f'{d["id"]}:P{p+1}' not in done]
 def checklist_batches(state,o,size=15):
     if not o["checklist"]:return []
