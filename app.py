@@ -103,39 +103,68 @@ with tabs[0]:
             chosen=st.selectbox(t("Select project","เลือกโครงการ"),[d["id"] for d in projects],format_func=lambda pid:next(f'{d["project"]} · {d["scanned"]}/{d["pages"]} items · {d["updated"][:10]}' for d in projects if d["id"]==pid))
             if st.button(t("Open saved project","เปิดโครงการ")):
                 try:
-                    v,b=cloud.open(chosen);st.session_state.review=v;st.session_state.cloud_files=b;st.session_state.active_files=b;st.session_state.upload_generation=st.session_state.get("upload_generation",0)+1;st.session_state.arch_generation=st.session_state.get("arch_generation",0)+1;st.session_state.project_name=v["project"];st.session_state.pop("cloud_save_error",None);st.rerun()
+                    v,b=cloud.open(chosen);st.session_state.review=v;st.session_state.cloud_files=b;st.session_state.active_files=b;st.session_state.upload_generation=st.session_state.get("upload_generation",0)+1;st.session_state.project_name=v["project"];st.session_state.pop("cloud_save_error",None);st.rerun()
                 except Exception: st.error(t("Cannot open this project.","ไม่สามารถเปิดโครงการนี้ได้"))
     project=st.text_input(t("Project name","ชื่อโครงการ"),value=state["project"],key="project_name")
     if state["project"]!=project:
         state["project"]=project
         persist()
-    for kind,le,lt in [("Structural","Structural PDF(s)","แบบโครงสร้าง PDF"),("Supporting","Supporting PDF(s) (optional)","เอกสารประกอบ PDF (ถ้ามี)")]:
-        for f in st.file_uploader(t(le,lt),type=["pdf"],accept_multiple_files=True,key="upload_"+kind+str(st.session_state.get("upload_generation",0))):
-            files.append((f.name,kind,f.getvalue()))
-    for f in st.file_uploader(t("Structural IFC model(s) — optional alongside PDFs","โมเดลโครงสร้าง IFC (อัปโหลดร่วมกับ PDF ได้)"),type=["ifc"],accept_multiple_files=True,key="upload_ifc"+str(st.session_state.get("upload_generation",0))):
-        files.append((f.name,"Structural",f.getvalue()))
-    for f in st.file_uploader(t("Column PMM results — Excel (.xlsx / .xls)","ผล PMM เสา — Excel (.xlsx / .xls)"),type=["xlsx","xls"],accept_multiple_files=True,key="upload_pmm"+str(st.session_state.get("upload_generation",0))):
-        files.append((f.name,"PMM",f.getvalue()))
-    st.caption(t("Upload any of the three input types. PDF: drawing review; IFC: column clear height and candidate end supports; Excel: reported PMM ratios. Use all three for a complete review.","อัปโหลด PDF เพื่อตรวจแบบ, IFC เพื่อตรวจความสูงช่วงโล่งและจุดรองรับเสา, Excel เพื่อตรวจค่า PMM ใช้ทั้งสามประเภทเพื่อการตรวจที่ครบถ้วน"))
-    uploaded_files=files[:]
-    if not files and state["manifest"]:
-        files=st.session_state.get("active_files") or st.session_state.get("cloud_files",[])
-        if files:st.caption(t("Using active project files.","กำลังใช้ไฟล์โครงการปัจจุบัน"))
-    try: active_manifest=manifest(files)
-    except Exception as e:
-        st.error(t("A PDF, IFC or Excel file is invalid or unreadable. Check the files.","ไฟล์ PDF, IFC หรือ Excel อ่านไม่ได้ กรุณาตรวจสอบ"));active_manifest=[]
-    if active_manifest:
-        st.dataframe(pd.DataFrame(active_manifest)[["id","name","type","pages"]],hide_index=True,use_container_width=True)
-    matching=bool(active_manifest) and active_manifest==state["manifest"]
-    if st.button(t("Start new review with these files","เริ่มตรวจชุดแบบนี้"),type="primary",disabled=not uploaded_files or not active_manifest):
+    generation=st.session_state.get("upload_generation",0)
+    uploads=st.file_uploader(t("Upload project files","อัปโหลดไฟล์โครงการ"),type=["pdf","ifc","xlsx","xls"],accept_multiple_files=True,key=f"unified_upload_{generation}")
+    st.caption(t("Select PDF, IFC and Excel files together. IFC and Excel are classified automatically. Choose a role for each PDF.","เลือก PDF, IFC และ Excel พร้อมกันได้ ระบบจำแนก IFC และ Excel อัตโนมัติ เลือกประเภทสำหรับ PDF แต่ละไฟล์"))
+    uploaded_files=[]
+    for i,f in enumerate(uploads):
+        data=f.getvalue()
+        role="Structural"
+        if Path(f.name).suffix.lower()==".pdf":
+            role=st.selectbox(f.name,["Structural","Architectural","Supporting"],format_func=lambda x:{"Structural":t("Structural drawing","แบบโครงสร้าง"),"Architectural":t("Architectural drawing","แบบสถาปัตยกรรม"),"Supporting":t("Supporting document","เอกสารประกอบ")}[x],key=f"pdf_role_{generation}_{i}_{fingerprint(data)[:16]}")
+        uploaded_files.append((f.name,upload_type(f.name,role),data))
+    queued_manifest=[]
+    if uploaded_files:
+        try:
+            queued_manifest=manifest(uploaded_files)
+            st.dataframe(pd.DataFrame(queued_manifest)[["name","type","pages"]],hide_index=True,use_container_width=True)
+        except Exception:
+            st.error(t("A selected file is invalid or unreadable. Please remove or replace it.","ไฟล์ที่เลือกอ่านไม่ได้ กรุณาลบหรือเปลี่ยนไฟล์"))
+    files=st.session_state.get("active_files") or st.session_state.get("cloud_files",[])
+    try:active_manifest=manifest(files)
+    except Exception:active_manifest=[]
+    active_match=bool(active_manifest) and active_manifest==state["manifest"]
+    if st.button(t("Start new review with selected files","เริ่มตรวจไฟล์ที่เลือก"),type="primary",disabled=not queued_manifest or not any(d["type"]!="Architectural" for d in queued_manifest)):
         st.session_state.review=init()
-        st.session_state.review.update(project=project,manifest=active_manifest)
+        st.session_state.review.update(project=project,manifest=queued_manifest)
         st.session_state.active_files=uploaded_files
-        st.session_state.upload_generation=st.session_state.get("upload_generation",0)+1
-        st.session_state.arch_generation=st.session_state.get("arch_generation",0)+1
+        st.session_state.upload_generation=generation+1
         st.session_state.pop("cloud_files",None)
         st.session_state.pop("cloud_save_error",None)
         st.rerun()
+    if active_match and queued_manifest and all(d["type"]=="Architectural" for d in queued_manifest):
+        if st.button(t("Add to current project as architectural PDFs","เพิ่มเป็นแบบสถาปัตยกรรมในโครงการปัจจุบัน")):
+            try:
+                existing={d["sha256"] for d in state["manifest"] if d["type"]=="Architectural"}
+                additions=[]
+                for f in uploaded_files:
+                    h=fingerprint(f[2])
+                    if h not in existing:additions.append(f);existing.add(h)
+                if additions:
+                    full=files+additions
+                    combined=manifest(full)
+                    if state.get("cloud_id"):
+                        saved=cloud.append_architecture(state,files,additions);state.update(saved);st.session_state.cloud_files=full
+                    else:
+                        state["manifest"]=combined;invalidate_review(state,True)
+                    st.session_state.active_files=full
+                st.session_state.upload_generation=generation+1
+                st.rerun()
+            except Exception:st.error(t("Could not add architectural files. Check PDFs or reopen the project.","เพิ่มแบบสถาปัตยกรรมไม่ได้ กรุณาตรวจไฟล์หรือเปิดโครงการใหม่"))
+    if uploaded_files and queued_manifest and all(d["type"]=="Architectural" for d in queued_manifest) and not active_match:
+        st.info(t("Select structural files as well, or open an existing project to add these architectural PDFs.","เลือกไฟล์โครงสร้างด้วย หรือเปิดโครงการเดิมเพื่อเพิ่มแบบสถาปัตยกรรม"))
+    if active_match:
+        st.caption(t("Current project files","ไฟล์โครงการปัจจุบัน"))
+        st.dataframe(pd.DataFrame(active_manifest)[["id","name","type","pages"]],hide_index=True,use_container_width=True)
+    if uploaded_files and active_match:
+        st.info(t("Selected files are not applied yet. Start a new review, add architectural PDFs, or clear the selection to continue the current review.","ไฟล์ที่เลือกยังไม่ถูกนำเข้า เริ่มตรวจใหม่ เพิ่มแบบสถาปัตยกรรม หรือล้างการเลือกเพื่อตรวจโครงการเดิมต่อ"))
+    matching=active_match and not uploaded_files
     if cloud and matching and not state.get("cloud_id"):
         st.caption(t("Saving sends the current documents and review to your organization's private cloud bucket. Only your authorized Google account can reopen the project in the app.","การบันทึกจะส่งไฟล์และผลตรวจไปยังพื้นที่คลาวด์ส่วนตัวขององค์กร บัญชี Google ของคุณเท่านั้นที่เปิดโครงการผ่านแอปได้"))
         if st.button(t("Save project to cloud","บันทึกโครงการบนคลาวด์")):
@@ -154,7 +183,7 @@ with tabs[0]:
     detail=True
     key=secret("OPENAI_API_KEY")
     if not key: st.warning(t("OpenAI API key is not configured.","ยังไม่ได้ตั้งค่า OpenAI API key"))
-    if not matching and state["manifest"]: st.warning(t("Uploaded files differ from the active review. Re-upload the original set.","ไฟล์ไม่ตรงกับชุดตรวจปัจจุบัน กรุณาอัปโหลดชุดเดิม"))
+    if not active_match and state["manifest"]: st.warning(t("Current project files unavailable. Reopen the saved project.","ไม่พบไฟล์โครงการปัจจุบัน กรุณาเปิดโครงการที่บันทึกไว้ใหม่"))
     if state["language"]!=lang: st.caption(t("AI output language was set when review started; interface language can change independently.","ภาษาผลตรวจ AI กำหนดตอนเริ่มตรวจ ภาษาเมนูเปลี่ยนได้"))
     if state["findings"] and core_scanned<core_total: st.warning(t("Review results will be discarded if new pages are scanned. Save the existing review if needed.","ผลตรวจเดิมจะถูกล้างเมื่อสแกนหน้าเพิ่ม ควรบันทึกก่อน"))
     done={s["page_id"] for s in state["scans"]}
@@ -289,28 +318,10 @@ with tabs[0]:
 with tabs[1]:
     st.subheader(t("Architectural agreement (optional)","ตรวจความสอดคล้องสถาปัตย์ (ไม่บังคับ)"))
     st.caption(t("Compare matching structural and architectural plans for grids, column positions, dimensions, levels, openings and conflicts. Skip this tab if not needed.","เปรียบเทียบแนวกริด ตำแหน่งเสา มิติ ระดับ ช่องเปิด และข้อขัดแย้งของแบบโครงสร้างกับสถาปัตย์ ข้ามได้หากไม่ต้องการ"))
-    arch_files=[(f.name,"Architectural",f.getvalue()) for f in st.file_uploader(t("Architectural PDF(s)","แบบสถาปัตยกรรม PDF"),type=["pdf"],accept_multiple_files=True,key="architecture_"+str(st.session_state.get("arch_generation",0)))]
     existing_arch=[d for d in state["manifest"] if d["type"]=="Architectural"]
     if existing_arch:st.dataframe(pd.DataFrame(existing_arch)[["name","pages"]],hide_index=True,use_container_width=True)
-    if not state["manifest"]:st.info(t("Start a structural project in the first tab.","เริ่มโครงการโครงสร้างในแท็บแรก"))
-    if st.button(t("Add architectural PDFs to project","เพิ่มแบบสถาปัตย์ในโครงการ"),disabled=not matching or not arch_files):
-        try:
-            existing={d["sha256"] for d in existing_arch}
-            additions=[]
-            for f in arch_files:
-                h=fingerprint(f[2])
-                if h not in existing:additions.append(f);existing.add(h)
-            if additions:
-                full=files+additions
-                combined=manifest(full)
-                if state.get("cloud_id"):
-                    saved=cloud.append_architecture(state,files,additions);state.update(saved);st.session_state.cloud_files=full
-                else:
-                    state["manifest"]=combined;invalidate_review(state,True)
-                st.session_state.active_files=full
-            st.session_state.arch_generation=st.session_state.get("arch_generation",0)+1
-            st.rerun()
-        except Exception:st.error(t("Could not add architectural files. Check PDFs or reopen the cloud project.","เพิ่มแบบสถาปัตย์ไม่ได้ กรุณาตรวจไฟล์หรือเปิดโครงการใหม่"))
+    if not existing_arch:st.caption(t("To add architectural PDFs, use the unified uploader in the Structural tab and select Architectural drawing.","เพิ่มแบบสถาปัตยกรรมผ่านปุ่มอัปโหลดในแท็บโครงสร้าง แล้วเลือกประเภทแบบสถาปัตยกรรม"))
+    if not state["manifest"]:st.info(t("Start a project in the first tab.","เริ่มโครงการในแท็บแรก"))
     arch_status=architecture_status(state)
     if arch_status=="not_requested":st.info(t("Not requested — structural review can be completed without this check.","ไม่ได้ร้องขอ — ตรวจโครงสร้างได้โดยไม่ต้องตรวจส่วนนี้"))
     elif arch_status=="missing_structural_pdf":st.warning(t("Structural PDFs are needed for architectural comparison.","ต้องมี PDF โครงสร้างเพื่อเปรียบเทียบ"))

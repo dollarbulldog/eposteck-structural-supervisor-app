@@ -36,6 +36,13 @@ def is_ifc(doc):
 def is_excel(doc):
     return doc.get("format") in {"xlsx","xls"} or str(doc.get("name","")).lower().endswith((".xlsx",".xls"))
 def is_pdf(doc):return not is_ifc(doc) and not is_excel(doc)
+def upload_type(name,pdf_role="Structural"):
+    """Route supported uploads by extension; PDFs require a document role."""
+    suffix=Path(name).suffix.lower()
+    if suffix==".ifc":return "Structural"
+    if suffix in {".xlsx",".xls"}:return "PMM"
+    if suffix==".pdf" and pdf_role in {"Structural","Architectural","Supporting"}:return pdf_role
+    raise ValueError("Unsupported file type or PDF role")
 def manifest(files):
     result=[]
     for i,(n,kind,b) in enumerate(files):
