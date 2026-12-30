@@ -2,6 +2,7 @@
 from copy import deepcopy
 from concurrent.futures import Future
 from threading import Thread
+from contextvars import copy_context
 from collections import deque
 from engine import *
 DEFAULTS={"pdf":True,"ifc":True,"pmm":True,"e2k":True,"architecture":False,"checklist":True,"ai":True}
@@ -27,10 +28,11 @@ def launch(fn,*args):
         if f.set_running_or_notify_cancel():
             try:f.set_result(fn(*args))
             except Exception as e:f.set_exception(e)
-    Thread(target=work,daemon=True).start()
+    context=copy_context()
+    Thread(target=lambda:context.run(work),daemon=True).start()
     return f
 def run_ai(fn,key,timeout,*args):
-    from openai import OpenAI
+    from api_usage_monitor import OpenAI
     with OpenAI(api_key=key,timeout=timeout,max_retries=1) as client:
         return fn(client,*args)
 def scan_tasks(state,o):
