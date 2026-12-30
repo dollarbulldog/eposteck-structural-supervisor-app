@@ -9,6 +9,9 @@ from api_usage_monitor import OpenAI
 from engine import *
 from cloud_store import CloudStore
 from e2k_columns import column_conclusion
+from pile_ui import render_pile_setup,render_pile_result
+from pile_check import pile_conclusion
+from supervisor_summary import conclusions
 from analysis_runner import DEFAULTS, Run, selected, scan_tasks, evidence_for
 
 st.set_page_config(page_title="Structural Check Supervisor",page_icon="🏗️",layout="wide")
@@ -50,7 +53,7 @@ state=st.session_state.review
 state.setdefault("ifc_answers",{})
 state.setdefault("pmm_answers",{})
 state.setdefault("checklist_findings",[])
-state.setdefault("analysis_options",{**DEFAULTS,"architecture":any(d["type"]=="Architectural" for d in state["manifest"])})
+state["analysis_options"]={**DEFAULTS,**state.get("analysis_options",{})}
 job=st.session_state.get("analysis_job")
 busy=bool(job and job.pending())
 if state["owner"]!=email:
@@ -112,7 +115,16 @@ def show_column_geometry(r, key):
         if rows:
             df=pd.DataFrame(rows).reindex(columns=cols);df["screen"]=df["screen"].map(display_labels)
             st.dataframe(df.rename(columns=headers),hide_index=True,width="stretch")
-    table([x for x in records if x["screen"] not in {"at_or_below_32","foundation_candidate"}])
+    b=[x for x in records if x["screen"]!="foundation_candidate"]
+    c1,c2,c3=st.columns(3)
+    c1.metric(t("Heights found","เสาที่อ่านความสูงได้"),f"{sum(x['joint_height_m'] is not None for x in b)}/{len(b)}")
+    c2.metric(t("Joint index >34","ดัชนีช่วงจุดต่อ >34"),sum(x["screen"]=="above_34" for x in b))
+    c3.metric(t("Clear estimate >34","ดัชนีช่วงโล่ง >34"),sum(x.get("estimated_clear_ratio") is not None and x["estimated_clear_ratio"]>34 for x in b))
+    flags=[x for x in b if x["screen"]!="at_or_below_32"]
+    if flags:
+        compact=["member","storey","section","joint_length_m","estimated_clear_height_m","joint_ratio","estimated_clear_ratio"]
+        st.dataframe(pd.DataFrame(flags).reindex(columns=compact).rename(columns=headers),hide_index=True,width="stretch")
+
     with st.expander(t("All column candidates and story levels","เสาทั้งหมดและระดับชั้น")):
         table([x for x in records if x["screen"]!="foundation_candidate"])
         st.dataframe(pd.DataFrame(g["stories"]),hide_index=True)
@@ -139,7 +151,7 @@ with tabs[0]:
         persist()
     generation=st.session_state.get("upload_generation",0)
     uploads=st.file_uploader(t("Upload project files","อัปโหลดไฟล์โครงการ"),type=["pdf","ifc","xlsx","xls","e2k"],accept_multiple_files=True,key=f"unified_upload_{generation}",disabled=busy)
-    st.caption(t("Select PDFs, IFC, ETABS E2K and Excel together. Choose document roles for PDF and Excel.","เลือก PDF, IFC, E2K และ Excel พร้อมกัน เลือกประเภท PDF และ Excel"))
+    st.caption(t("Select PDFs, IFC, ETABS E2K and Excel together. Include ETABS reaction tables for pile checks; the app recognizes pile sheets automatically.","เลือก PDF, IFC, E2K และ Excel พร้อมกัน เพิ่มตารางแรงปฏิกิริยา ETABS เพื่อให้ระบบตรวจเสาเข็มอัตโนมัติ"))
     uploaded_files=[]
     for i,f in enumerate(uploads):
         data=f.getvalue()
@@ -224,11 +236,12 @@ with tabs[0]:
         "ifc":any(is_ifc(d) for d in state["manifest"]),
         "pmm":any(is_excel(d) and d["type"]!="Checklist" for d in state["manifest"]),
         "e2k":any(is_e2k(d) for d in state["manifest"]),
+        "pile":any(is_excel(d) or is_e2k(d) for d in state["manifest"]),
         "architecture":any(is_pdf(d) and d["type"]=="Architectural" for d in state["manifest"]),
         "checklist":any(d["type"] in {"Checklist","PMM + checklist"} for d in state["manifest"]),
         "ai":rules_ready,
     }
-    labels={"pdf":t("Structural PDFs","แบบโครงสร้าง PDF"),"ifc":t("IFC column height / supports","IFC ความสูงเสา / จุดรองรับ"),"pmm":t("Column PMM utilization","PMM เสา"),"e2k":t("ETABS model: column height, loads, supports, materials","ETABS: ความสูงเสา น้ำหนัก จุดรองรับ วัสดุ"),"architecture":t("Architectural agreement","สอดคล้องสถาปัตย์"),"checklist":t("Compare uploaded design checklist","เทียบรายการตรวจสอบที่อัปโหลด"),"ai":t("AI engineering review","AI ตรวจแบบวิศวกรรม")}
+    labels={"pdf":t("Structural PDFs","แบบโครงสร้าง PDF"),"ifc":t("IFC column height / supports","IFC ความสูงเสา / จุดรองรับ"),"pmm":t("Column PMM utilization","PMM เสา"),"e2k":t("ETABS model: column height, loads, supports, materials","ETABS: ความสูงเสา น้ำหนัก จุดรองรับ วัสดุ"),"pile":t("Pile service capacity (reaction Excel + E2K)","กำลังรับน้ำหนักเสาเข็ม (Excel แรงปฏิกิริยา + E2K)"),"architecture":t("Architectural agreement","สอดคล้องสถาปัตย์"),"checklist":t("Compare uploaded design checklist","เทียบรายการตรวจสอบที่อัปโหลด"),"ai":t("AI engineering review","AI ตรวจแบบวิศวกรรม")}
     options={}
     with st.sidebar.expander(t("⚙️ Analysis options","⚙️ ตัวเลือกการวิเคราะห์"),expanded=True):
         for k in DEFAULTS:
@@ -244,7 +257,7 @@ with tabs[0]:
         previous=state["analysis_options"]
         pending=scan_tasks(state,options)
         pending_docs=[state["manifest"][i] for _,i,_ in pending]
-        core_changed=any(previous.get(k)!=options[k] for k in ("pdf","ifc","pmm","e2k","ai"))
+        core_changed=any(previous.get(k)!=options[k] for k in ("pdf","ifc","pmm","e2k","pile","ai"))
         if core_changed or any(d["type"] not in {"Architectural","Checklist"} for d in pending_docs):
             invalidate_review(state,structural_only=True);state["checklist_findings"]=[]
         if previous.get("architecture")!=options["architecture"] or any(is_pdf(d) and d["type"] in {"Structural","Architectural"} for d in pending_docs):
@@ -282,6 +295,10 @@ with tabs[0]:
         st.warning(t("Unprocessed items: ","รายการที่ยังไม่สำเร็จ: ")+", ".join(p for p in state["errors"] if p in visible_ids))
     if state["category_errors"]:st.warning(t("Incomplete AI checks: ","การตรวจ AI ไม่ครบ: ")+", ".join(state["category_errors"]))
     st.caption(t("Selected evidence processed: ","ประมวลผลหลักฐานที่เลือก: ")+f"{scanned}/{total}")
+    pile_report,pile_source=None,None
+    if current_options.get("pile") and state["manifest"]:
+        pile_report,pile_source=render_pile_setup(state,display_state,lang,busy,persist,generation)
+
     if current_options.get("pmm"):
         pr=pmm_rows(display_state,True)
         high=[r for r in pr if r["ratio"] is not None and r["ratio"]>0.7 and r["screen"]!="unknown"]
@@ -429,17 +446,38 @@ with tabs[3]:
     unresolved=sum(r["Engineer decision"] in {"pending","skipped","issue"} for r in rows)
     cols=st.columns(3);cols[0].metric(t("Scanned pages","สแกนแล้ว"),f"{scanned}/{total}");cols[1].metric(t("Reviewed rules","กฎที่ตรวจ"),f"{len(rows)}/{len(required_rules)}");cols[2].metric(t("Unresolved reviewed rules","กฎที่ยังไม่ปิด"),unresolved)
     st.warning(t("Preliminary QA report only; skipped/pending issues and unreviewed pages/rules remain unresolved. No final release is implied.","รายงานตรวจเบื้องต้นเท่านั้น รายการข้าม/รอยืนยัน และหน้า/กฎที่ยังไม่ตรวจยังคงค้างอยู่ ไม่ใช่การอนุมัติแบบ"))
+    pmm_all_governing=pmm_rows(display_state,True) if current_options.get("pmm") else []
+    executive=conclusions(scanned,total,rows,e2k_report,pmm_all_governing,pile_report,lang)
+    st.subheader(t("Executive conclusion & next actions","สรุปผลและสิ่งที่ต้องดำเนินการ"))
+    if not executive:st.info(t("Analyze the selected project files to generate conclusions.","วิเคราะห์ไฟล์โครงการเพื่อสรุปผล"))
+    for item in executive:
+        with st.container(border=True):
+            st.markdown("**"+item["title"]+"**")
+            if item["level"]=="warning":st.warning(item["text"])
+            else:st.write(item["text"])
+    if pile_report:
+        with st.expander(t("Pile review by service combination","ตรวจเสาเข็มตามชุดน้ำหนักใช้งาน")):
+            st.caption(pile_source)
+            render_pile_result(pile_report,lang,detail=False)
+            for warning in pile_report["combo_warnings"]:st.warning(warning)
+    elif current_options.get("pile") and state["manifest"]:
+        st.warning(t("Pile capacity has not been evaluated. Provide solved reaction results and allowable-load evidence.","ยังไม่ได้ตรวจกำลังรับน้ำหนักเสาเข็ม ต้องมีผลแรงปฏิกิริยาและหลักฐานกำลังรับน้ำหนัก"))
+    if rows:
+        with st.expander(t("Full AI checklist findings","ผลตรวจ AI ทั้งหมด")):
+            st.dataframe(pd.DataFrame(rows)[["ID","Category","AI status","Severity","Engineer decision","Observation","Question"]],hide_index=True,width="stretch")
     if e2k_report:
-        st.subheader(t("Column height conclusion","สรุปผลความสูงเสา"))
-        for i,m in enumerate(e2k_report):show_column_geometry(m,"report"+str(i))
-    if rows: st.dataframe(pd.DataFrame(rows)[["ID","Category","AI status","Severity","Engineer decision","Observation","Question"]],hide_index=True,width="stretch")
-    if ifc_report: 
-        st.subheader(t("IFC column screening results","ผลคัดกรองเสาจาก IFC"))
-        st.dataframe(pd.DataFrame(ifc_report).reindex(columns=["member","storey","clear_height_m","B_m","D_m","ratio","screen","bottom_support_found","top_support_found","support_screen","Engineer decision","Engineer note"]),hide_index=True,width="stretch")
+        with st.expander(t("ETABS column results — full table","ผลตรวจเสาจาก ETABS — ตารางเต็ม")):
+            for m in e2k_report:
+                st.write(column_conclusion(m.get("column_geometry"),lang))
+                rr=m.get("column_geometry",{}).get("rows",[])
+                if rr:st.dataframe(pd.DataFrame(rr).reindex(columns=["member","storey","section","joint_length_m","estimated_clear_height_m","joint_ratio","estimated_clear_ratio","screen"]),hide_index=True,width="stretch")
+    if ifc_report:
+        with st.expander(t("IFC column screening results","ผลคัดกรองเสาจาก IFC")):
+            st.dataframe(pd.DataFrame(ifc_report).reindex(columns=["member","storey","clear_height_m","B_m","D_m","ratio","screen","bottom_support_found","top_support_found","support_screen","Engineer decision","Engineer note"]),hide_index=True,width="stretch")
     if pmm_report:
-        st.subheader(t("Column PMM results","ผล PMM เสา"))
-        st.dataframe(pd.DataFrame(pmm_governing).reindex(columns=["Document","storey","member","ratio","screen","sheet","cell","combo","design_message","Engineer decision","Engineer note"]),hide_index=True,width="stretch")
-    if rows or ifc_report or pmm_report or e2k_report or checklist_report:
+        with st.expander(t("Column PMM exceptions","ผล PMM เสาที่ต้องทบทวน")):
+            st.dataframe(pd.DataFrame(pmm_governing).reindex(columns=["Document","storey","member","ratio","screen","sheet","cell","combo","design_message","Engineer decision","Engineer note"]),hide_index=True,width="stretch")
+    if rows or ifc_report or pmm_report or e2k_report or checklist_report or pile_report:
         wb=Workbook();ws=wb.active;ws.title="Review"
         if rows: ws.append(list(rows[0]))
         else: ws.append(["No AI checklist items reviewed yet"])
@@ -485,6 +523,14 @@ with tabs[3]:
         add_records("E2K columns",[{"Model":i+1,**r} for i,m in enumerate(e2k_report) for r in m.get("column_geometry",{}).get("rows",[])])
         add_records("E2K story levels",[{"Model":i+1,**r} for i,m in enumerate(e2k_report) for r in m.get("column_geometry",{}).get("stories",[])])
         add_records("Column conclusions",[{"Model":i+1,"Conclusion":column_conclusion(m.get("column_geometry"),lang)} for i,m in enumerate(e2k_report)])
+        add_records("Executive conclusions",executive)
+        if pile_report:
+            add_records("Pile summary",[{"Workbook":pile_source,"Conclusion":pile_conclusion(pile_report,lang),"Unit":pile_report["unit"],"Basis confirmed":pile_report["confirmed"],"Coverage":f"{pile_report['covered']}/{pile_report['expected']}","Warnings":"; ".join(pile_report["combo_warnings"])}])
+            add_records("Pile service combinations",pile_report["by_combo"])
+            add_records("Pile governing",pile_report["per_pile"])
+            add_records("Pile joint combo results",pile_report["checks"])
+            add_records("Pile raw and excluded",pile_report["rows"])
+            add_records("Pile combination definitions",pile_report["definitions"])
         add_records("Checklist comparison",checklist_report)
         for r in rows:
             ws.append([("'"+str(x)) if str(x).startswith(("=","+","-","@")) else x for x in r.values()])
@@ -502,23 +548,38 @@ with tabs[3]:
         doc.add_paragraph(f"Preliminary QA only – scanned pages {scanned}/{total}; reviewed rules {len(rows)}/{len(required_rules)}; unresolved reviewed rules {unresolved}. Not design approval.")
         doc.add_paragraph("Architectural agreement: "+arch_status)
         doc.add_paragraph("Pending categories: "+", ".join(c for c in CATEGORIES if c not in state["reviewed_categories"] and ((c==ARCH_CATEGORY and arch_status!="not_requested") or (c!=ARCH_CATEGORY and current_options.get("ai")))))
+        doc.add_heading(t("Executive conclusion & next actions","สรุปผลและสิ่งที่ต้องดำเนินการ"),1)
+        for item in executive:
+            doc.add_heading(item["title"],2);doc.add_paragraph(item["text"])
+        if pile_report:
+            doc.add_heading(t("Pile service load vs allowable capacity","น้ำหนักใช้งานเทียบกำลังรับน้ำหนักเสาเข็ม"),1)
+            doc.add_paragraph(str(pile_source))
+            doc.add_paragraph(pile_conclusion(pile_report,lang))
+            for warning in pile_report["combo_warnings"]:doc.add_paragraph(warning)
+            table=doc.add_table(rows=1,cols=7);table.style="Table Grid"
+            for c,label in zip(table.rows[0].cells,["Combination","Joint","Service load","Allowable","D/C","Over / uplift","Missing / unknown"]):c.text=label
+            for r in pile_report["by_combo"]:
+                cells=table.add_row().cells
+                vals=[r["combination"],r["governing_point"],r["max_demand"],r["allowable"],round(r["max_ratio"],3) if r["max_ratio"] is not None else None,f"{r['over_limit']} / {r['uplift']}",f"{r['missing']} / {r['unknown']}"]
+                for c,x in zip(cells,vals):c.text="" if x is None else str(x)
+            doc.add_paragraph("See XLSX for each joint / combination, allowable-load source, model match, exclusions and all original reaction rows.")
         for d in state["manifest"]:doc.add_paragraph(f'{d["id"]}: {d["name"]} ({d["type"]}, {d["pages"]} pages)')
         if ifc_report:
             doc.add_heading("IFC column geometric screening",1)
-            doc.add_paragraph("L/(0.3b), b=min(B,D); 32–34 is an internal review band, not code approval. Candidate face-to-face clear height is not verified effective length.")
+            doc.add_paragraph("L/(0.3b), b=min(B,D); 32–34 is an internal review band, not code approval. Candidate face-to-face clear height is not verified effective length. Up to ten priority examples; full results in XLSX.")
             table=doc.add_table(rows=1,cols=7)
             for c,label in zip(table.rows[0].cells,["Member","Storey","L clear m","b m","L/(0.3b)","Screen / support","Engineer"]):c.text=label
-            for r in ifc_report:
+            for r in sorted(ifc_report,key=lambda x:-(x.get("ratio") or x.get("body_ratio") or 0))[:10]:
                 cells=table.add_row().cells
                 vals=[r["member"],r["storey"],r["clear_height_m"],r["B_m"],r["ratio"],r["screen"]+" / "+r.get("support_screen","unknown"),r["Engineer decision"]]
                 for c,x in zip(cells,vals):c.text="" if x is None else str(x)
         if pmm_report:
             doc.add_heading("Reported column PMM utilization",1)
-            doc.add_paragraph(f"Target ≤0.70; >0.70 through 1.00: review; >1.00: priority review. {len(pmm_report)} reported rows; see Excel for flagged source rows. No independent capacity calculation.")
+            doc.add_paragraph(f"Target ≤0.70; >0.70 through 1.00: review; >1.00: priority review. {len(pmm_report)} reported rows; up to twenty priority examples below; full flagged source rows in Excel. No independent capacity calculation.")
             flagged=[r for r in pmm_governing if r["screen"]!="within_target" or r["design_message"]]
             table=doc.add_table(rows=1,cols=7)
             for c,label in zip(table.rows[0].cells,["Storey","Column","Ratio","Source","Combo","Screen / message","Engineer"]):c.text=label
-            for r in flagged:
+            for r in sorted(flagged,key=lambda x:-(x.get("ratio") or 0))[:20]:
                 cells=table.add_row().cells
                 for c,x in zip(cells,[r["storey"],r["member"],r["ratio"],r["Document"]+" "+r["sheet"]+":"+r["cell"],r["combo"],r["screen"]+" "+r["design_message"],r["Engineer decision"]+" "+r["Engineer note"]]):c.text="" if x is None else str(x)
         for m in e2k_report:
@@ -526,8 +587,8 @@ with tabs[3]:
             doc.add_paragraph(f"{m['program']} — native units {m['units']}; {len(m['load_patterns'])} load patterns, {len(m['supports'])} explicit support assignments. See XLSX for full input records. Not solved.")
             doc.add_heading(t("Column height conclusion","สรุปผลความสูงเสา"),2)
             doc.add_paragraph(column_conclusion(m.get("column_geometry"),lang))
-            doc.add_paragraph("Joint and estimated clear L/(0.3b) are geometric indices, not effective kLu/r. See XLSX for all member rows and evidence.")
-            for x in m.get("column_geometry",{}).get("rows",[]):
+            doc.add_paragraph("Joint and estimated clear L/(0.3b) are geometric indices, not effective kLu/r. Up to five priority examples shown below; see XLSX for every member and evidence.")
+            for x in [r for r in m.get("column_geometry",{}).get("rows",[]) if r["screen"] in {"above_34","review_32_34","unknown"}][:5]:
                 if x["screen"] in {"above_34","review_32_34","unknown"}:doc.add_paragraph(f"{x['member']} / {x['storey']}: {x['section']}; joint L={x['joint_length_m']} m, geometric index={x['joint_ratio']}; estimated clear L={x['estimated_clear_height_m']} m, index={x['estimated_clear_ratio']}. {x['clear_basis']}")
             for x in m["materials"]:doc.add_paragraph(f"{x['material']}: f'c={x.get('FC_MPa')} MPa, fy={x.get('FY_MPa')} MPa; source lines {x['source_lines']}")
         if checklist_report:
