@@ -23,3 +23,11 @@ The Structural tab contains one multi-file uploader for mixed PDF, IFC, XLSX and
 
 ## v1.6 — One analysis workflow, E2K and uploaded checklist
 Select PDF/IFC/Excel/E2K together. Excel workbooks containing a design checklist default to reference-only (their unrelated PMM results are excluded); users can explicitly choose project PMM or both. The sidebar controls PDF, IFC, PMM, ETABS, architecture, checklist comparison and AI. A single Analyze button queues selected extraction then synthesis tasks. A per-session worker runs one task at a time; Suspend permits the current task to finish, Resume continues, Cancel discards an unfinished result and stops new tasks. In-flight HTTP calls may still incur cost. Completed items persist when cloud saved. Browser disconnect can interrupt the queue; reopen/restart to continue. PMM table displays governing ratios above 0.70, with Pass/Question checkboxes and optional note; unknown/design messages remain visible separately. E2K parser reads native model unit definitions, material strengths and member assignments, loads, combinations, restraints and explicitly assigned springs, not analysis results. Legacy IFC2X2 compatibility reading is provisional. Uploaded checklist comparison uses actual project evidence; historical reference checkmarks are never current-project proof. Explicit concrete-strength mismatches can be screened deterministically; remaining items require AI. Exports include E2K and checklist evidence.
+
+## v1.7 — Deterministic ETABS column-height check
+
+- Reconstructs story elevations and column end joints from story-based ETABS text exports; no AI height extraction.
+- Uses the assigned rectangular or circular section and joint length as a conservative L/(0.3b) geometric screening index; separately estimates face-to-face clear height where beam/slab geometry supports a stated assumption.
+- Separates likely pile/foundation assignments based on foundation story/section plus base restraint evidence; classification requires confirmation.
+- Gives narrative conclusions, prioritized exceptions, source line references, full Excel/DOCX exports, and prioritizes ETABS over IFC when both are supplied. No effective-length or stability calculation is implied.
+- Previously saved E2K scans are automatically refreshed when Analyze is pressed with the original model attached.

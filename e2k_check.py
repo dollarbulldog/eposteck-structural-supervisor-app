@@ -93,4 +93,6 @@ def inspect_e2k(data):
         if t:combos[t[0]].append({"line":i,"record":s})
     if not assignments:warnings.append("No recognized explicit point support assignments found; restraint absence is not established.")
     if not patterns:warnings.append("No recognized static load pattern definitions found.")
-    return {"program":" ".join(program),"units":units,"materials":list(materials.values()),"assigned_materials":assigned_materials,"load_patterns":patterns,"load_groups":load_groups,"loads":loads,"support_groups":supports,"supports":assignments,"combinations":dict(combos),"wind_seismic":[{"line":i,"record":s} for k in ("WIND","QUAKE","SEISMIC","RESPONSE","SPECTRUM") for i,t,s in records[k]],"record_counts":{k:len(v) for k,v in records.items() if v},"warnings":warnings}
+    from e2k_columns import inspect_columns
+    column_geometry=inspect_columns(records,LENGTH.get(length))
+    return {"column_geometry":column_geometry,"program":" ".join(program),"units":units,"materials":list(materials.values()),"assigned_materials":assigned_materials,"load_patterns":patterns,"load_groups":load_groups,"loads":loads,"support_groups":supports,"supports":assignments,"combinations":dict(combos),"wind_seismic":[{"line":i,"record":s} for k in ("WIND","QUAKE","SEISMIC","RESPONSE","SPECTRUM") for i,t,s in records[k]],"record_counts":{k:len(v) for k,v in records.items() if v},"warnings":warnings}

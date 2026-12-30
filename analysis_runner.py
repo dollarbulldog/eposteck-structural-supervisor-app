@@ -34,7 +34,7 @@ def run_ai(fn,key,timeout,*args):
     with OpenAI(api_key=key,timeout=timeout,max_retries=1) as client:
         return fn(client,*args)
 def scan_tasks(state,o):
-    done={s["page_id"] for s in state["scans"]}
+    done={s["page_id"] for s in state["scans"] if "e2k" not in s["scan"] or "column_geometry" in s["scan"]["e2k"]}
     return [("scan",i,p) for i,d in enumerate(state["manifest"]) if selected(d,o) for p in range(d["pages"]) if f'{d["id"]}:P{p+1}' not in done]
 def checklist_batches(state,o,size=15):
     if not o["checklist"]:return []
@@ -70,7 +70,7 @@ class Run:
             try:
                 result=f.result()
                 if task[0]=="scan":
-                    state["scans"].append(result);state["errors"].pop(result["page_id"],None)
+                    state["scans"]=[s for s in state["scans"] if s["page_id"]!=result["page_id"]];state["scans"].append(result);state["errors"].pop(result["page_id"],None)
                 elif task[0]=="review":
                     state["findings"].extend(result);state["reviewed_categories"].append(task[1]);state["category_errors"].pop(task[1],None)
                 else:

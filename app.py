@@ -8,6 +8,7 @@ from openpyxl.styles import Font, Alignment
 from openai import OpenAI
 from engine import *
 from cloud_store import CloudStore
+from e2k_columns import column_conclusion
 from analysis_runner import DEFAULTS, Run, selected, scan_tasks, evidence_for
 
 st.set_page_config(page_title="Structural Check Supervisor",page_icon="🏗️",layout="wide")
@@ -96,6 +97,26 @@ st.markdown("""<style>
 </style>""",unsafe_allow_html=True)
 tabs=st.tabs([t("🏗️ Structural","🏗️ โครงสร้าง"),t("📐 Architecture","📐 สถาปัตย์"),t("💬 Questions","💬 คำถาม"),t("📋 Report","📋 รายงาน")])
 files=[]
+def show_column_geometry(r, key):
+    g=r.get("column_geometry")
+    st.write(column_conclusion(g,lang))
+    if not g:return
+    st.caption(t("Joint L/(0.3b) = conservative geometric slenderness index; estimated clear L/(0.3b) uses the stated face assumptions. Neither is effective slenderness kLu/r or proof of capacity. b = least section dimension.", "L/(0.3b) จากความยาวระหว่างจุดต่อเป็นดัชนีความชะลูดเบื้องต้น; ช่วงโล่งมาจากสมมติฐานผิวรองรับ ไม่ใช่ kLu/r หรือผลกำลังรับน้ำหนัก; b คือมิติหน้าตัดน้อยที่สุด"))
+    records=g["rows"]
+    cols=["member","storey","lower_storey","section","B_m","D_m","joint_length_m","estimated_clear_height_m","joint_ratio","estimated_clear_ratio","screen","clear_basis","support_status"]
+    headers=dict(zip(cols,[t("Column","เสา"),t("Upper storey","ชั้นบน"),t("Lower storey","ชั้นล่าง"),t("Section","หน้าตัด"),"B (m)","D (m)",t("Joint L (m)","ช่วงจุดต่อ (ม.)"),t("Est. clear L (m)","ช่วงโล่งประมาณ (ม.)"),"Joint L/(0.3b)","Est. clear L/(0.3b)",t("Screen","ผลคัดกรอง"),t("Clear-height basis","ที่มาช่วงโล่ง"),t("Connectivity note","หมายเหตุการเชื่อมต่อ")]))
+    display_labels={"above_34":t("Review >34","ทบทวน >34"),"review_32_34":t("Review 32–34","ทบทวน 32–34"),"at_or_below_32":t("≤32","≤32"),"unknown":t("Unknown","ไม่ทราบ"),"foundation_candidate":t("Possible foundation/pile","อาจเป็นฐานราก/เสาเข็ม")}
+    def table(rows):
+        if rows:
+            df=pd.DataFrame(rows).reindex(columns=cols);df["screen"]=df["screen"].map(display_labels)
+            st.dataframe(df.rename(columns=headers),hide_index=True,width="stretch")
+    table([x for x in records if x["screen"] not in {"at_or_below_32","foundation_candidate"}])
+    with st.expander(t("All column candidates and story levels","เสาทั้งหมดและระดับชั้น")):
+        table([x for x in records if x["screen"]!="foundation_candidate"])
+        st.dataframe(pd.DataFrame(g["stories"]),hide_index=True)
+    if any(x["screen"]=="foundation_candidate" for x in records):
+        with st.expander(t("Possible foundation/pile members — confirm classification","ชิ้นส่วนที่อาจเป็นเสาเข็ม/ฐานราก — ยืนยันประเภท")):
+            table([x for x in records if x["screen"]=="foundation_candidate"])
 with tabs[0]:
     st.subheader(t("Project files","ไฟล์โครงการ"))
     if cloud:
@@ -205,7 +226,7 @@ with tabs[0]:
         "checklist":any(d["type"] in {"Checklist","PMM + checklist"} for d in state["manifest"]),
         "ai":rules_ready,
     }
-    labels={"pdf":t("Structural PDFs","แบบโครงสร้าง PDF"),"ifc":t("IFC column height / supports","IFC ความสูงเสา / จุดรองรับ"),"pmm":t("Column PMM utilization","PMM เสา"),"e2k":t("ETABS model: loads, supports, materials","ETABS: น้ำหนัก จุดรองรับ วัสดุ"),"architecture":t("Architectural agreement","สอดคล้องสถาปัตย์"),"checklist":t("Compare uploaded design checklist","เทียบรายการตรวจสอบที่อัปโหลด"),"ai":t("AI engineering review","AI ตรวจแบบวิศวกรรม")}
+    labels={"pdf":t("Structural PDFs","แบบโครงสร้าง PDF"),"ifc":t("IFC column height / supports","IFC ความสูงเสา / จุดรองรับ"),"pmm":t("Column PMM utilization","PMM เสา"),"e2k":t("ETABS model: column height, loads, supports, materials","ETABS: ความสูงเสา น้ำหนัก จุดรองรับ วัสดุ"),"architecture":t("Architectural agreement","สอดคล้องสถาปัตย์"),"checklist":t("Compare uploaded design checklist","เทียบรายการตรวจสอบที่อัปโหลด"),"ai":t("AI engineering review","AI ตรวจแบบวิศวกรรม")}
     options={}
     with st.sidebar.expander(t("⚙️ Analysis options","⚙️ ตัวเลือกการวิเคราะห์"),expanded=True):
         for k in DEFAULTS:
@@ -286,13 +307,20 @@ with tabs[0]:
                     st.dataframe(pd.DataFrame(unknown).reindex(columns=["storey","member","ratio","sheet","cell","design_message","screen"]),hide_index=True)
         for s in display_state["scans"]:
             if "pmm_rows" in s["scan"] and s["scan"].get("unreadable"):st.warning("; ".join(s["scan"]["unreadable"]))
+    if current_options.get("e2k"):
+        for s in display_state["scans"]:
+            if "e2k" in s["scan"]:
+                st.subheader(t("Column height & slenderness — ETABS primary","ความสูงและความชะลูดเสา — ใช้ ETABS เป็นหลัก"))
+                st.caption(s["scan"]["title"])
+                show_column_geometry(s["scan"]["e2k"],s["page_id"])
     if current_options.get("ifc"):
         ir=ifc_rows(display_state)
         if ir:
-            with st.expander(t("IFC column findings","ผลตรวจเสา IFC"),expanded=True):
+            with st.expander(t("IFC geometric cross-check (secondary when ETABS available)","ตรวจสอบเรขาคณิต IFC (รองเมื่อมี ETABS)"),expanded=not any("e2k" in s["scan"] for s in display_state["scans"])):
                 q=[r for r in ir if r["screen"]!="within_lower_limit"]
                 st.caption(f"{len(ir)} "+t("columns; flagged or unconfirmed: ","เสา; ต้องทบทวน: ")+str(len(q)))
-                if q:st.dataframe(pd.DataFrame(q).reindex(columns=["member","storey","B_m","D_m","clear_height_m","body_ratio","ratio","screen","support_screen","note"]),hide_index=True)
+                st.caption(t("Gross IFC ratio = body height/(0.3b); candidate clear ratio = estimated clear height/(0.3b). These are geometric indices; do not add IFC and ETABS counts.", "อัตราส่วน IFC ตัวเสา = ความสูงตัวเสา/(0.3b); อัตราส่วนช่วงโล่ง = ช่วงโล่งประมาณ/(0.3b) ไม่รวมจำนวนซ้ำกับ ETABS"))
+                if q:st.dataframe(pd.DataFrame(q).reindex(columns=["member","storey","B_m","D_m","clear_height_m","body_ratio","ratio","screen","support_screen","note"]).rename(columns={"body_ratio":"Gross IFC L/(0.3b) (provisional)","ratio":"Candidate clear L/(0.3b)"}),hide_index=True)
                 if q:
                     choices={r["Document"]+"|"+r["guid"]:r for r in q}
                     rid=st.selectbox(t("Review IFC item","ทบทวนรายการ IFC"),list(choices),format_func=lambda k:choices[k]["member"]+" · "+choices[k]["storey"]+" · "+choices[k]["screen"])
@@ -309,7 +337,7 @@ with tabs[0]:
         for s in display_state["scans"]:
             if "e2k" in s["scan"]:
                 r=s["scan"]["e2k"]
-                with st.expander("ETABS · "+s["scan"]["title"],expanded=True):
+                with st.expander("ETABS · "+s["scan"]["title"],expanded=False):
                     st.caption(s["scan"]["summary"])
                     for label,records in [(t("Materials (MPa where units known)","วัสดุ (MPa เมื่อทราบหน่วย)"),r["materials"]),(t("Assigned materials","วัสดุที่กำหนดให้ชิ้นส่วน"),r["assigned_materials"]),(t("Load patterns","กรณีน้ำหนัก"),r["load_patterns"]),(t("Assigned loads (native units)","น้ำหนักที่กำหนด (หน่วยเดิม)"),r["load_groups"]),(t("Support assignments","จุดรองรับ"),r["support_groups"])]:
                         st.write(label)
@@ -399,6 +427,9 @@ with tabs[3]:
     unresolved=sum(r["Engineer decision"] in {"pending","skipped","issue"} for r in rows)
     cols=st.columns(3);cols[0].metric(t("Scanned pages","สแกนแล้ว"),f"{scanned}/{total}");cols[1].metric(t("Reviewed rules","กฎที่ตรวจ"),f"{len(rows)}/{len(required_rules)}");cols[2].metric(t("Unresolved reviewed rules","กฎที่ยังไม่ปิด"),unresolved)
     st.warning(t("Preliminary QA report only; skipped/pending issues and unreviewed pages/rules remain unresolved. No final release is implied.","รายงานตรวจเบื้องต้นเท่านั้น รายการข้าม/รอยืนยัน และหน้า/กฎที่ยังไม่ตรวจยังคงค้างอยู่ ไม่ใช่การอนุมัติแบบ"))
+    if e2k_report:
+        st.subheader(t("Column height conclusion","สรุปผลความสูงเสา"))
+        for i,m in enumerate(e2k_report):show_column_geometry(m,"report"+str(i))
     if rows: st.dataframe(pd.DataFrame(rows)[["ID","Category","AI status","Severity","Engineer decision","Observation","Question"]],hide_index=True,width="stretch")
     if ifc_report: 
         st.subheader(t("IFC column screening results","ผลคัดกรองเสาจาก IFC"))
@@ -449,6 +480,9 @@ with tabs[3]:
             for c in sh[1]:c.font=Font(bold=True)
         for field,title in [("materials","E2K materials"),("assigned_materials","E2K assigned materials"),("load_patterns","E2K patterns"),("loads","E2K loads"),("supports","E2K supports"),("support_groups","E2K support groups")]:
             add_records(title,[{"Model":i+1,**r} for i,m in enumerate(e2k_report) for r in m[field]])
+        add_records("E2K columns",[{"Model":i+1,**r} for i,m in enumerate(e2k_report) for r in m.get("column_geometry",{}).get("rows",[])])
+        add_records("E2K story levels",[{"Model":i+1,**r} for i,m in enumerate(e2k_report) for r in m.get("column_geometry",{}).get("stories",[])])
+        add_records("Column conclusions",[{"Model":i+1,"Conclusion":column_conclusion(m.get("column_geometry"),lang)} for i,m in enumerate(e2k_report)])
         add_records("Checklist comparison",checklist_report)
         for r in rows:
             ws.append([("'"+str(x)) if str(x).startswith(("=","+","-","@")) else x for x in r.values()])
@@ -488,6 +522,11 @@ with tabs[3]:
         for m in e2k_report:
             doc.add_heading("ETABS model evidence",1)
             doc.add_paragraph(f"{m['program']} — native units {m['units']}; {len(m['load_patterns'])} load patterns, {len(m['supports'])} explicit support assignments. See XLSX for full input records. Not solved.")
+            doc.add_heading(t("Column height conclusion","สรุปผลความสูงเสา"),2)
+            doc.add_paragraph(column_conclusion(m.get("column_geometry"),lang))
+            doc.add_paragraph("Joint and estimated clear L/(0.3b) are geometric indices, not effective kLu/r. See XLSX for all member rows and evidence.")
+            for x in m.get("column_geometry",{}).get("rows",[]):
+                if x["screen"] in {"above_34","review_32_34","unknown"}:doc.add_paragraph(f"{x['member']} / {x['storey']}: {x['section']}; joint L={x['joint_length_m']} m, geometric index={x['joint_ratio']}; estimated clear L={x['estimated_clear_height_m']} m, index={x['estimated_clear_ratio']}. {x['clear_basis']}")
             for x in m["materials"]:doc.add_paragraph(f"{x['material']}: f'c={x.get('FC_MPa')} MPa, fy={x.get('FY_MPa')} MPa; source lines {x['source_lines']}")
         if checklist_report:
             doc.add_heading("Uploaded checklist comparison",1)
