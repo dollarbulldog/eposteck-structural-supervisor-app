@@ -47,5 +47,5 @@ class TestAnalysis(unittest.TestCase):
     def test_exclusion(self):
         files=[("a.e2k","ETABS",E2K)]
         s=state_for(files)
-        self.assertEqual(scan_tasks(s,{**DEFAULTS,"e2k":False}),[])
+        self.assertEqual(scan_tasks(s,{**DEFAULTS,"e2k":False,"pile":False}),[])
 if __name__=="__main__":unittest.main()
