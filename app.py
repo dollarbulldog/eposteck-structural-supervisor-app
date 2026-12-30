@@ -5,7 +5,7 @@ import pandas as pd
 from docx import Document
 from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment
-from openai import OpenAI
+from api_usage_monitor import OpenAI
 from engine import *
 from cloud_store import CloudStore
 from e2k_columns import column_conclusion
@@ -40,6 +40,8 @@ st.sidebar.caption(email)
 if st.sidebar.button(t("Sign out","ออกจากระบบ")): st.logout()
 model=secret("OPENAI_MODEL","gpt-6.2-sol")
 st.sidebar.caption(f"Model: {model}")
+from api_usage_monitor import show_monitor
+show_monitor(secret("OPENAI_API_KEY"),model,lang=="Thai")
 st.info(t("AI-assisted QA only. Findings require an engineer's verification; this is not design approval.","ระบบช่วยตรวจแบบด้วย AI เท่านั้น วิศวกรต้องตรวจสอบผล ไม่ใช่การอนุมัติแบบ"))
 def init():
     return {"version":"1.0","project":"","manifest":[],"scans":[],"errors":{},"category_errors":{},"findings":[],"reviewed_categories":[],"answers":{},"ifc_answers":{},"pmm_answers":{},"checklist_findings":[],"analysis_options":dict(DEFAULTS),"language":lang,"owner":email}
